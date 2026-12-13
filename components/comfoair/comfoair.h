@@ -8,6 +8,7 @@
 #include "esphome/components/number/number.h"
 #include "esphome/components/select/select.h"
 #include "esphome/components/sensor/sensor.h"
+#include "esphome/components/switch/switch.h"
 #include "esphome/components/text_sensor/text_sensor.h"
 #include "esphome/components/uart/uart.h"
 #include "esphome/core/component.h"
@@ -41,6 +42,62 @@ static const uint8_t MAX_MESSAGE_SIZE = 70U;
 static const uint8_t MAX_PROTOCOL_DATA_SIZE = (MAX_MESSAGE_SIZE - 9U) / 2U;
 
 static const char *TAG = "comfoair";
+
+// Settings behind ComfoAirSettingNumber. 0..7 are the bytes of the time delay
+// reply (0xCA) and write (0xCB), in that order.
+enum ComfoAirNumberSetting : uint8_t
+{
+  SETTING_BATHROOM_SWITCH_ON_DELAY = 0,        // P21
+  SETTING_BATHROOM_SWITCH_OFF_DELAY = 1,       // P22
+  SETTING_L1_SWITCH_OFF_DELAY = 2,             // P23
+  SETTING_BOOST_VENTILATION_TIME = 3,          // P27
+  SETTING_FILTER_WARNING_INTERVAL = 4,         // P24
+  SETTING_RF_HIGH_TIME_SHORT = 5,              // P25
+  SETTING_RF_HIGH_TIME_LONG = 6,               // P26
+  SETTING_EXTRACTOR_HOOD_SWITCH_OFF_DELAY = 7, // P20
+  SETTING_TIME_DELAY_COUNT = 8,
+  SETTING_COMFORT_TEMPERATURE = 16, // P41
+};
+
+// Limits of the time delay bytes, from the ComfoAir installer manual.
+static const uint8_t TIME_DELAY_MIN[SETTING_TIME_DELAY_COUNT] = {0, 0, 0, 0, 10, 1, 1, 0};
+static const uint8_t TIME_DELAY_MAX[SETTING_TIME_DELAY_COUNT] = {15, 120, 120, 120, 26, 20, 120, 120};
+
+// Selects behind ComfoAirSettingSelect.
+enum ComfoAirSelectSetting : uint8_t
+{
+  SELECT_UNIT_TYPE = 0,       // status byte 2: 1 = left, 2 = right
+  SELECT_ENTHALPY = 1,        // status byte 6: 0 = absent, 1 = present, 2 = without sensor (P59)
+  SELECT_EWT = 2,             // status byte 7: 0 = absent, 1 = regulated, 2 = unregulated
+  SELECT_ANALOG_PRIORITY = 3, // analog byte 18: 0 = analog inputs, 1 = weekly program (P58)
+  SELECT_SETTING_COUNT = 4,
+};
+
+// Installed options behind ComfoAirOptionSwitch (status bytes of 0xD6 / 0xD7).
+enum ComfoAirOptionSetting : uint8_t
+{
+  OPTION_PREHEATING = 0,      // byte 0 (P51)
+  OPTION_BYPASS = 1,          // byte 1
+  OPTION_FIREPLACE = 2,       // byte 4 bit 0x01 (P50)
+  OPTION_KITCHEN_HOOD = 3,    // byte 4 bit 0x02
+  OPTION_POSTHEATING = 4,     // byte 4 bit 0x04
+  OPTION_POSTHEATING_PWM = 5, // byte 4 bit 0x40
+  OPTION_SETTING_COUNT = 6,
+};
+
+// Command 0xDB bytes behind ComfoAirActionButton.
+enum ComfoAirAction : uint8_t
+{
+  ACTION_RESET_ERRORS = 0,
+  ACTION_RESET_SETTINGS = 1,
+  ACTION_SELF_TEST = 2,
+  ACTION_RESET_FILTER = 3,
+};
+
+// Fan level limits per level (absent, low, medium, high), from the installer
+// manual (P30..P37). Absent also accepts 0, which stops that fan.
+static const uint8_t FAN_LEVEL_MIN[4] = {15, 16, 17, 18};
+static const uint8_t FAN_LEVEL_MAX[4] = {97, 98, 99, 100};
 
 class ComfoAirComponent;
 
@@ -107,6 +164,71 @@ private:
   ComfoAirComponent *parent_{nullptr};
 };
 
+// A setting the unit reports and accepts as part of a larger block
+// (time delays, comfort temperature).
+class ComfoAirSettingNumber : public number::Number
+{
+public:
+  void set_parent(ComfoAirComponent *parent) { this->parent_ = parent; }
+  void set_setting(uint8_t setting) { this->setting_ = setting; }
+  uint8_t get_setting() const { return this->setting_; }
+
+protected:
+  void control(float value) override;
+
+private:
+  ComfoAirComponent *parent_{nullptr};
+  uint8_t setting_{0};
+};
+
+// An installer option (status reply 0xD6, written with 0xD7).
+class ComfoAirOptionSwitch : public switch_::Switch
+{
+public:
+  void set_parent(ComfoAirComponent *parent) { this->parent_ = parent; }
+  void set_option(uint8_t option) { this->option_ = option; }
+  uint8_t get_option() const { return this->option_; }
+
+protected:
+  void write_state(bool state) override;
+
+private:
+  ComfoAirComponent *parent_{nullptr};
+  uint8_t option_{0};
+};
+
+// A multiple-choice installer setting (unit type, enthalpy, EWT, priority).
+class ComfoAirSettingSelect : public select::Select
+{
+public:
+  void set_parent(ComfoAirComponent *parent) { this->parent_ = parent; }
+  void set_setting(uint8_t setting) { this->setting_ = setting; }
+  uint8_t get_setting() const { return this->setting_; }
+
+protected:
+  using select::Select::control;
+  void control(size_t index) override;
+
+private:
+  ComfoAirComponent *parent_{nullptr};
+  uint8_t setting_{0};
+};
+
+// Self-test and settings reset (command 0xDB).
+class ComfoAirActionButton : public button::Button
+{
+public:
+  void set_parent(ComfoAirComponent *parent) { this->parent_ = parent; }
+  void set_action(uint8_t action) { this->action_ = action; }
+
+protected:
+  void press_action() override;
+
+private:
+  ComfoAirComponent *parent_{nullptr};
+  uint8_t action_{0};
+};
+
 class ComfoAirComponent : public climate::Climate, public PollingComponent, public uart::UARTDevice
 {
   friend class ComfoAirSizeSelect;
@@ -114,6 +236,10 @@ class ComfoAirComponent : public climate::Climate, public PollingComponent, publ
   friend class ComfoAirSyncButton;
   friend class ComfoAirFilterResetButton;
   friend class ComfoAirErrorResetButton;
+  friend class ComfoAirSettingNumber;
+  friend class ComfoAirOptionSwitch;
+  friend class ComfoAirSettingSelect;
+  friend class ComfoAirActionButton;
 
 public:
   // Poll every 2000ms (previously 600ms)
@@ -134,26 +260,61 @@ public:
   {
     auto traits = climate::ClimateTraits();
     traits.add_feature_flags(climate::CLIMATE_SUPPORTS_CURRENT_TEMPERATURE);
-    traits.set_supported_modes({climate::CLIMATE_MODE_FAN_ONLY});
+    if (this->climate_off_mode_)
+      traits.set_supported_modes({climate::CLIMATE_MODE_OFF, climate::CLIMATE_MODE_FAN_ONLY});
+    else
+      traits.set_supported_modes({climate::CLIMATE_MODE_FAN_ONLY});
     traits.clear_feature_flags(climate::CLIMATE_REQUIRES_TWO_POINT_TARGET_TEMPERATURE);
     traits.clear_feature_flags(climate::CLIMATE_SUPPORTS_ACTION);
     traits.set_visual_min_temperature(COMFOAIR_MIN_SUPPORTED_TEMP);
     traits.set_visual_max_temperature(COMFOAIR_MAX_SUPPORTED_TEMP);
     traits.set_visual_temperature_step(COMFOAIR_SUPPORTED_TEMP_STEP);
-    traits.set_supported_fan_modes({
-        climate::CLIMATE_FAN_AUTO,
-        climate::CLIMATE_FAN_LOW,
-        climate::CLIMATE_FAN_MEDIUM,
-        climate::CLIMATE_FAN_HIGH,
-        climate::CLIMATE_FAN_QUIET,
-    });
+    if (this->absent_fan_mode_name_ != nullptr)
+    {
+      // Absent under its own name instead of Quiet (registered in set_absent_fan_mode_name).
+      traits.set_supported_fan_modes({
+          climate::CLIMATE_FAN_AUTO,
+          climate::CLIMATE_FAN_LOW,
+          climate::CLIMATE_FAN_MEDIUM,
+          climate::CLIMATE_FAN_HIGH,
+      });
+    }
+    else
+    {
+      traits.set_supported_fan_modes({
+          climate::CLIMATE_FAN_AUTO,
+          climate::CLIMATE_FAN_LOW,
+          climate::CLIMATE_FAN_MEDIUM,
+          climate::CLIMATE_FAN_HIGH,
+          climate::CLIMATE_FAN_QUIET,
+      });
+    }
     return traits;
   }
 
   // Override control to change settings of the climate device.
   void control(const climate::ClimateCall &call) override
   {
-    if (call.get_fan_mode().has_value())
+    if (this->climate_off_mode_ && call.get_mode().has_value())
+    {
+      if (*call.get_mode() == climate::CLIMATE_MODE_OFF)
+      {
+        // Off: stop both fans at the absent level by setting it to 0 %.
+        if (this->set_absent_levels_(0, 0))
+          this->set_level_(0x01);
+      }
+      else if (*call.get_mode() == climate::CLIMATE_MODE_FAN_ONLY)
+      {
+        this->restore_absent_levels_();
+      }
+    }
+    if (call.has_custom_fan_mode() && this->absent_fan_mode_name_ != nullptr &&
+        call.get_custom_fan_mode() == this->absent_fan_mode_name_)
+    {
+      this->restore_absent_levels_();
+      this->set_level_(0x01);
+    }
+    else if (call.get_fan_mode().has_value())
     {
       int level;
 
@@ -187,6 +348,8 @@ public:
 
       if (level >= 0)
       {
+        // Any fan mode leaves Off: the absent level runs again.
+        this->restore_absent_levels_();
         set_level_(level);
       }
     }
@@ -206,7 +369,9 @@ public:
     // each version is also logged when it arrives.
     if (!this->bootloader_version_received_ && !this->firmware_version_received_ &&
         !this->connector_board_version_received_)
+    {
       ESP_LOGCONFIG(TAG, "  Unit versions: not received yet");
+    }
     if (this->bootloader_version_received_)
       this->log_bootloader_version_();
     if (this->firmware_version_received_)
@@ -232,6 +397,19 @@ public:
     {
       return;
     }
+    // Without a proxy, a poll also waits for the pause after a control command.
+    if (this->in_control_gap_() || (!this->has_proxy_uart_ && this->queued_command_count_ != 0))
+    {
+      return;
+    }
+    // A wall panel on the same line polls every 200 ms: wait for its pause
+    // (loop() runs the update then).
+    if (!this->send_window_open_())
+    {
+      this->update_deferred_ = true;
+      return;
+    }
+    this->update_deferred_ = false;
 
     // Confirm writes using device responses, including rejected or expired writes.
     if (this->refresh_status_)
@@ -243,13 +421,62 @@ public:
     if (this->refresh_level_)
     {
       if (write_command_(CMD_GET_VENTILATION_LEVEL, nullptr, 0))
+      {
         this->refresh_level_ = false;
+        this->level_reply_wanted_ = true;
+        this->level_repolls_ = LEVEL_REPOLLS;
+        this->level_polled_at_ = millis();
+      }
       return;
+    }
+    // A write is confirmed by the level reply. Ask again every second while a
+    // level or fan level write waits for its confirmation: a reply that came
+    // too early to be checked would otherwise leave it to the next poll cycle,
+    // up to 20 s later. Without a pending check, an unanswered readback is
+    // asked again at most LEVEL_REPOLLS times.
+    if (this->level_reply_wanted_ && this->level_repolls_ == 0 && !this->confirmation_pending_())
+      this->level_reply_wanted_ = false;
+    if ((this->level_reply_wanted_ || this->confirmation_pending_()) &&
+        (millis() - this->level_polled_at_) >= LEVEL_REPOLL_MS)
+    {
+      if (write_command_(CMD_GET_VENTILATION_LEVEL, nullptr, 0))
+      {
+        if (this->level_reply_wanted_)
+        {
+          ESP_LOGD(TAG, "No level reply yet, asking again");
+          if (this->level_repolls_ != 0)
+            this->level_repolls_--;
+        }
+        else
+        {
+          ESP_LOGV(TAG, "Asking for the level to confirm a write");
+        }
+        this->level_polled_at_ = millis();
+        return;
+      }
     }
     if (this->refresh_temperatures_)
     {
       if (write_command_(CMD_GET_TEMPERATURES, nullptr, 0))
         this->refresh_temperatures_ = false;
+      return;
+    }
+    if (this->refresh_time_delay_)
+    {
+      if (write_command_(CMD_GET_TIME_DELAY, nullptr, 0))
+        this->refresh_time_delay_ = false;
+      return;
+    }
+    if (this->refresh_analog_)
+    {
+      if (write_command_(CMD_GET_ANALOG_VALUES, nullptr, 0))
+        this->refresh_analog_ = false;
+      return;
+    }
+    if (this->refresh_faults_)
+    {
+      if (write_command_(CMD_GET_FAULTS, nullptr, 0))
+        this->refresh_faults_ = false;
       return;
     }
 
@@ -301,6 +528,12 @@ public:
     case 9:
       get_time_delay_();
       break;
+    case 10:
+      get_inputs_();
+      break;
+    case 11:
+      get_analog_values_();
+      break;
     default:
       ESP_LOGI(TAG, "Component update: %d", update_counter_);
       break;
@@ -312,7 +545,7 @@ public:
     }
 
     update_counter_++;
-    if (update_counter_ > 9) // num_update_counter_elements_
+    if (update_counter_ > 11) // num_update_counter_elements_
     {
       update_counter_ = 0;
     }
@@ -366,6 +599,20 @@ public:
       this->flush_queued_commands_();
       this->service_rx_(this->uart_proxy_, this->proxy_rx_buffer_, &this->proxy_rx_idx_, true);
     }
+    else if (!this->in_control_gap_())
+    {
+      this->flush_queued_commands_();
+    }
+    if (!this->has_proxy_uart_ && this->expected_reply_ != 0 &&
+        (millis() - this->last_write_at_) >= BUS_TRANSACTION_TIMEOUT_MS)
+    {
+      ESP_LOGD(TAG, "No reply 0x%02X from the unit within %u ms", this->expected_reply_,
+               static_cast<unsigned>(BUS_TRANSACTION_TIMEOUT_MS));
+      this->expected_reply_ = 0;
+    }
+    this->release_held_level_();
+    if (this->update_deferred_ && this->send_window_open_())
+      this->update();
 
     this->service_rx_(*this, this->caRxBuffer_au8, &this->caRxIdx_u8, false);
   }
@@ -388,10 +635,15 @@ public:
   {
     const uint8_t *p = this->connector_board_version_;
     ESP_LOGCONFIG(TAG, "  Connector Board %.10s v%0d.%02d", p + 2, p[0], p[1]);
+    // Braces: with a log level below CONFIG the macro is empty.
     if (p[12] != 0)
+    {
       ESP_LOGCONFIG(TAG, "  CC-Ease v%0d.%02d", p[12] >> 4, p[12] & 0x0f);
+    }
     if (p[13] != 0)
+    {
       ESP_LOGCONFIG(TAG, "  CC-Luxe v%0d.%02d", p[13] >> 4, p[13] & 0x0f);
+    }
   }
 
   void reset_errors(void) { reset_errors_(false, true); }
@@ -415,11 +667,58 @@ public:
   void set_comfort_temperature(float temperature) { set_comfort_temperature_(temperature); }
   void set_communication_timeout(uint32_t timeout) { this->communication_timeout_ = timeout; }
   void set_climate_use_supply_air(bool value) { this->climate_use_supply_air_ = value; }
+  // Report Absent as a custom fan mode with this name instead of Quiet.
+  void set_absent_fan_mode_name(const char *name)
+  {
+    this->absent_fan_mode_name_ = name;
+    this->set_supported_custom_fan_modes({name});
+  }
+  // Offer climate mode Off: it sets both absent levels to 0 % and selects Absent.
+  void set_climate_off_mode(bool value) { this->climate_off_mode_ = value; }
   void set_connected(binary_sensor::BinarySensor *value) { this->connected = value; }
   void set_response_age(sensor::Sensor *value) { this->response_age = value; }
+  void set_efficiency_min_temperature_difference(float value) { this->efficiency_min_delta_ = value; }
+
+  // Start the unit's self-test (P76).
+  void start_self_test() { this->run_action_(ACTION_SELF_TEST); }
+  // Reset all settings to factory defaults (P75).
+  void reset_settings() { this->run_action_(ACTION_RESET_SETTINGS); }
+  // Set a time delay (see ComfoAirNumberSetting) in minutes, or weeks for the filter interval.
+  bool set_time_delay(uint8_t index, float value) { return this->set_time_delay_(index, value); }
+  // Set a fan level in %: side 0 = exhaust (return) air, 1 = supply air;
+  // level 0 = absent, 1 = low, 2 = medium, 3 = high.
+  bool set_fan_level(uint8_t side, uint8_t level, float value)
+  {
+    static const uint8_t indexes[2][4] = {{0, 1, 2, 6}, {3, 4, 5, 7}};
+    if (side > 1 || level > 3)
+      return false;
+    return this->set_fan_level_byte_(indexes[side][level], value);
+  }
 
 protected:
   // --- setter ---
+
+  void run_action_(uint8_t action)
+  {
+    if (action > ACTION_RESET_FILTER)
+      return;
+    uint8_t command[CMD_RESET_AND_SELF_TEST_LENGTH] = {0, 0, 0, 0};
+    command[action] = 1;
+    static const char *const names[] = {"error reset", "settings reset", "self-test", "filter reset"};
+    ESP_LOGI(TAG, "Sending %s", names[action]);
+    if (!send_control_command_(CMD_RESET_AND_SELF_TEST, command, sizeof(command)))
+      return;
+    if (action == ACTION_RESET_SETTINGS)
+    {
+      // Every setting may have changed; read them back.
+      this->refresh_status_ = true;
+      this->refresh_level_ = true;
+      this->refresh_temperatures_ = true;
+      this->refresh_time_delay_ = true;
+      this->refresh_analog_ = this->analog_values_needed_();
+    }
+    this->refresh_faults_ = this->faults_needed_();
+  }
 
   void reset_errors_(bool filters, bool errors)
   {
@@ -437,20 +736,102 @@ protected:
     }
 
     ESP_LOGI(TAG, "Setting level to: %i", level);
+    // Without a proxy the unit dropped new fan levels when the level command
+    // came right after them, so the level waits until they are confirmed.
+    if (this->fan_levels_pending_())
     {
-      uint8_t command[CMD_SET_LEVEL_LENGTH] = {(uint8_t)level};
-      if (send_control_command_(CMD_SET_LEVEL, command, sizeof(command)))
-        this->refresh_level_ = true;
+      ESP_LOGD(TAG, "Level %i waits for the fan levels to be confirmed", level);
+      this->held_level_ = level;
+      return;
     }
+    this->held_level_ = -1;
+    if (!this->send_level_command_(static_cast<uint8_t>(level)))
+      return;
+    // Auto is not checked: the unit then reports the level the panel chose.
+    this->requested_level_ = level == 0 ? -1 : level;
+    this->level_retries_ = LEVEL_RETRIES;
+    this->level_written_at_ = millis();
   }
 
-  void set_comfort_temperature_(float temperature)
+  // True while a fan level write without a proxy is queued or not confirmed.
+  bool fan_levels_pending_()
+  {
+    if (this->has_proxy_uart_ || this->control_gap_ms_ == 0)
+      return false;
+    for (uint8_t i = 0; i < this->queued_command_count_; i++)
+    {
+      if (this->queued_commands_[i].command == CMD_SET_VENTILATION_LEVEL)
+        return true;
+    }
+    return this->fan_levels_check_ && (millis() - this->fan_levels_written_at_) <= LEVEL_CONFIRM_TIMEOUT_MS;
+  }
+
+  // True while a level or fan level write waits for the unit to confirm it.
+  bool confirmation_pending_()
+  {
+    const uint32_t now = millis();
+    return (this->fan_levels_check_ && (now - this->fan_levels_written_at_) <= LEVEL_CONFIRM_TIMEOUT_MS) ||
+           (this->requested_level_ >= 0 && (now - this->level_written_at_) <= LEVEL_CONFIRM_TIMEOUT_MS);
+  }
+
+  // Send a held level once the fan levels are confirmed or given up.
+  void release_held_level_()
+  {
+    if (this->held_level_ < 0 || this->fan_levels_pending_())
+      return;
+    const int level = this->held_level_;
+    this->held_level_ = -1;
+    this->set_level_(level);
+  }
+
+  bool send_level_command_(uint8_t level)
+  {
+    uint8_t command[CMD_SET_LEVEL_LENGTH] = {level};
+    if (!send_control_command_(CMD_SET_LEVEL, command, sizeof(command)))
+      return false;
+    this->refresh_level_ = true;
+    return true;
+  }
+
+  // Compare a level reply with the last requested level. Resend it a few times
+  // if the unit did not take it (a command can get lost on the line).
+  void check_requested_level_(uint8_t reported)
+  {
+    if (this->requested_level_ < 0)
+      return;
+    for (uint8_t i = 0; i < this->queued_command_count_; i++)
+    {
+      if (this->queued_commands_[i].command == CMD_SET_LEVEL)
+        return; // Not sent yet.
+    }
+    const uint32_t age = millis() - this->level_written_at_;
+    if (reported == this->requested_level_ || age > LEVEL_CONFIRM_TIMEOUT_MS)
+    {
+      this->requested_level_ = -1;
+      return;
+    }
+    // A reply to a poll sent before the level command still shows the old level.
+    if (age < LEVEL_CONFIRM_MIN_MS)
+      return;
+    if (this->level_retries_ == 0)
+    {
+      ESP_LOGW(TAG, "Unit did not take level %d (reports %u)", this->requested_level_, reported);
+      this->requested_level_ = -1;
+      return;
+    }
+    this->level_retries_--;
+    ESP_LOGW(TAG, "Unit reports level %u instead of %d, sending it again", reported, this->requested_level_);
+    if (this->send_level_command_(static_cast<uint8_t>(this->requested_level_)))
+      this->level_written_at_ = millis();
+  }
+
+  bool set_comfort_temperature_(float temperature)
   {
     if (!std::isfinite(temperature) || temperature < COMFOAIR_MIN_SUPPORTED_TEMP ||
         temperature > COMFOAIR_MAX_SUPPORTED_TEMP)
     {
       ESP_LOGI(TAG, "Ignoring invalid temperature request: %.1f", temperature);
-      return;
+      return false;
     }
 
     ESP_LOGI(TAG, "Setting temperature to: %.1f", temperature);
@@ -458,9 +839,11 @@ protected:
       // Round to the unit's 0.5 degree steps; truncation turned 21.4999 into 21.0.
       uint8_t command[CMD_SET_COMFORT_TEMPERATURE_LENGTH] = {
           static_cast<uint8_t>(lroundf((temperature + 20.0f) * 2.0f))};
-      if (send_control_command_(CMD_SET_COMFORT_TEMPERATURE, command, sizeof(command)))
-        this->refresh_temperatures_ = true;
+      if (!send_control_command_(CMD_SET_COMFORT_TEMPERATURE, command, sizeof(command)))
+        return false;
+      this->refresh_temperatures_ = true;
     }
+    return true;
   }
 
   void set_fan_percentages()
@@ -474,30 +857,350 @@ protected:
       this->refresh_level_ = true;
   }
 
+  ComfoAirNumber *fan_level_entity_(uint8_t byte) const
+  {
+    ComfoAirNumber *const entities[] = {return_air_level_absent, return_air_level_low, return_air_level_medium,
+                                        supply_air_level_absent, supply_air_level_low, supply_air_level_medium,
+                                        return_air_level_high,   supply_air_level_high};
+    return byte < 8 ? entities[byte] : nullptr;
+  }
+
+  // Byte in the 0xCF payload -> level (0 = absent .. 3 = high).
+  static uint8_t fan_level_of_byte_(uint8_t byte)
+  {
+    static const uint8_t levels[8] = {0, 1, 2, 0, 1, 2, 3, 3};
+    return levels[byte];
+  }
+
+  // Bytes of the same fan in the 0xCF payload, from absent to high.
+  static const uint8_t *fan_side_bytes_(uint8_t byte)
+  {
+    static const uint8_t exhaust[4] = {0, 1, 2, 6};
+    static const uint8_t supply[4] = {3, 4, 5, 7};
+    return (byte == 0 || byte == 1 || byte == 2 || byte == 6) ? exhaust : supply;
+  }
+
+  // Validate one fan level like the ComfoSense does: absent is 0 or 15..97,
+  // low 16..98, medium 17..99, high 18..100, and each level above the one below.
+  bool fan_level_allowed_(uint8_t byte, float value) const
+  {
+    if (!std::isfinite(value) || std::floor(value) != value)
+      return false;
+    const uint8_t level = fan_level_of_byte_(byte);
+    if (level == 0 && value == 0)
+      return true;
+    if (value < FAN_LEVEL_MIN[level] || value > FAN_LEVEL_MAX[level])
+      return false;
+    const uint8_t *side = fan_side_bytes_(byte);
+    // A lower level of 0 (fan stopped while absent) puts no bound on the next one.
+    if (level > 0 && this->fan_levels_[side[level - 1]] != 0 && value <= this->fan_levels_[side[level - 1]])
+      return false;
+    if (level < 3 && value >= this->fan_levels_[side[level + 1]])
+      return false;
+    return true;
+  }
+
+  // Write both absent levels (0xCF bytes 0 and 3) in one command.
+  bool set_absent_levels_(uint8_t exhaust, uint8_t supply)
+  {
+    if (!this->fan_levels_valid_ || !this->fan_level_allowed_(0, exhaust) || !this->fan_level_allowed_(3, supply))
+    {
+      ESP_LOGW(TAG, "Absent level change to %u/%u %% rejected: need confirmed device settings and absent below low",
+               exhaust, supply);
+      return false;
+    }
+    if (this->fan_levels_[0] == exhaust && this->fan_levels_[3] == supply)
+      return true;
+    uint8_t candidate[sizeof(this->fan_levels_)];
+    memcpy(candidate, this->fan_levels_, sizeof(candidate));
+    candidate[0] = exhaust;
+    candidate[3] = supply;
+    if (!send_control_command_(CMD_SET_VENTILATION_LEVEL, candidate, sizeof(candidate)))
+      return false;
+    memcpy(this->fan_levels_, candidate, sizeof(candidate));
+    this->refresh_level_ = true;
+    return true;
+  }
+
+  // Leave Off: give a stopped absent level its last running value back.
+  void restore_absent_levels_()
+  {
+    if (!this->climate_off_mode_ || !this->fan_levels_valid_)
+      return;
+    if (this->fan_levels_[0] != 0 && this->fan_levels_[3] != 0)
+      return;
+    this->set_absent_levels_(this->fan_levels_[0] != 0 ? this->fan_levels_[0] : this->absent_restore_[0],
+                             this->fan_levels_[3] != 0 ? this->fan_levels_[3] : this->absent_restore_[1]);
+  }
+
+  bool set_fan_level_byte_(uint8_t byte, float value)
+  {
+    if (byte >= 8)
+      return false;
+    if (!this->fan_levels_valid_ || !this->fan_level_allowed_(byte, value))
+    {
+      ESP_LOGW(TAG,
+               "Fan level change to %.1f rejected: need confirmed device settings, absent 0 or 15-97, low 16-98, "
+               "medium 17-99, high 18-100, and every level above the one below",
+               value);
+      this->republish_fan_level_(byte);
+      return false;
+    }
+    uint8_t candidate[sizeof(this->fan_levels_)];
+    memcpy(candidate, this->fan_levels_, sizeof(candidate));
+    candidate[byte] = static_cast<uint8_t>(value);
+    if (!send_control_command_(CMD_SET_VENTILATION_LEVEL, candidate, sizeof(candidate)))
+    {
+      this->republish_fan_level_(byte);
+      return false;
+    }
+    memcpy(this->fan_levels_, candidate, sizeof(candidate));
+    this->refresh_level_ = true;
+    return true;
+  }
+
+  // Undo a rejected change in the frontend.
+  void republish_fan_level_(uint8_t byte)
+  {
+    ComfoAirNumber *entity = this->fan_level_entity_(byte);
+    if (entity != nullptr && this->fan_levels_valid_)
+      entity->publish_state(this->fan_levels_[byte]);
+  }
+
   void set_fan_percentage_(ComfoAirNumber *entity, float value)
   {
-    if (!this->fan_levels_valid_ || !std::isfinite(value) || value < 15 || value > 95 || std::floor(value) != value)
-    {
-      ESP_LOGW(TAG, "Fan change rejected: need confirmed device settings and an integer from 15 to 95");
-      return;
-    }
-    ComfoAirNumber *entities[] = {return_air_level_absent, return_air_level_low, return_air_level_medium,
-                                  supply_air_level_absent, supply_air_level_low, supply_air_level_medium,
-                                  return_air_level_high,   supply_air_level_high};
     for (uint8_t i = 0; i < 8; i++)
     {
-      if (entities[i] != entity)
-        continue;
-      uint8_t candidate[sizeof(this->fan_levels_)];
-      memcpy(candidate, this->fan_levels_, sizeof(candidate));
-      candidate[i] = static_cast<uint8_t>(value);
-      if (send_control_command_(CMD_SET_VENTILATION_LEVEL, candidate, sizeof(candidate)))
+      if (this->fan_level_entity_(i) == entity)
       {
-        memcpy(this->fan_levels_, candidate, sizeof(candidate));
-        this->refresh_level_ = true;
+        this->set_fan_level_byte_(i, value);
+        return;
       }
-      return;
     }
+  }
+
+  bool set_time_delay_(uint8_t index, float value)
+  {
+    if (index >= SETTING_TIME_DELAY_COUNT)
+      return false;
+    if (!this->time_delays_valid_ || !std::isfinite(value) || std::floor(value) != value ||
+        value < TIME_DELAY_MIN[index] || value > TIME_DELAY_MAX[index])
+    {
+      ESP_LOGW(TAG,
+               "Time delay %u change to %.1f rejected: need confirmed device settings and an integer from %u to %u",
+               index, value, TIME_DELAY_MIN[index], TIME_DELAY_MAX[index]);
+      this->publish_time_delay_numbers_();
+      return false;
+    }
+    uint8_t candidate[CMD_SET_TIME_DELAY_LENGTH];
+    memcpy(candidate, this->time_delays_, sizeof(candidate));
+    candidate[index] = static_cast<uint8_t>(value);
+    if (!send_control_command_(CMD_SET_TIME_DELAY, candidate, sizeof(candidate)))
+    {
+      this->publish_time_delay_numbers_();
+      return false;
+    }
+    memcpy(this->time_delays_, candidate, sizeof(candidate));
+    this->refresh_time_delay_ = true;
+    return true;
+  }
+
+  void publish_time_delay_numbers_()
+  {
+    if (!this->time_delays_valid_)
+      return;
+    for (uint8_t i = 0; i < SETTING_TIME_DELAY_COUNT; i++)
+      if (this->time_delay_numbers_[i] != nullptr)
+        this->time_delay_numbers_[i]->publish_state(this->time_delays_[i]);
+  }
+
+  void set_setting_number_(ComfoAirSettingNumber *entity, float value)
+  {
+    const uint8_t setting = entity->get_setting();
+    if (setting < SETTING_TIME_DELAY_COUNT)
+    {
+      this->set_time_delay_(setting, value);
+    }
+    else if (setting == SETTING_COMFORT_TEMPERATURE)
+    {
+      if (!this->set_comfort_temperature_(value) && std::isfinite(this->target_temperature))
+        entity->publish_state(this->target_temperature);
+    }
+  }
+
+  // Installed options (status bytes 0, 1 and the bits of byte 4).
+  static void option_location_(uint8_t option, uint8_t *byte, uint8_t *mask)
+  {
+    static const uint8_t bytes[OPTION_SETTING_COUNT] = {0, 1, 4, 4, 4, 4};
+    static const uint8_t masks[OPTION_SETTING_COUNT] = {0, 0, 0x01, 0x02, 0x04, 0x40};
+    *byte = bytes[option];
+    *mask = masks[option];
+  }
+
+  // The status payload keeps the 0xD7 layout: 0xD6 bytes 0-5, 9 and 10.
+  bool option_state_(uint8_t option) const
+  {
+    uint8_t byte, mask;
+    option_location_(option, &byte, &mask);
+    return mask == 0 ? this->status_payload_[byte] != 0 : (this->status_payload_[byte] & mask) != 0;
+  }
+
+  void publish_status_settings_()
+  {
+    if (!this->status_payload_valid_)
+      return;
+    for (uint8_t i = 0; i < OPTION_SETTING_COUNT; i++)
+      if (this->option_switches_[i] != nullptr)
+        this->option_switches_[i]->publish_state(this->option_state_(i));
+    for (uint8_t i = SELECT_UNIT_TYPE; i <= SELECT_EWT; i++)
+      this->publish_setting_select_(i);
+  }
+
+  bool set_option_(uint8_t option, bool state)
+  {
+    if (option >= OPTION_SETTING_COUNT)
+      return false;
+    if (!this->status_payload_valid_)
+    {
+      ESP_LOGW(TAG, "Option cannot be changed before the initial status is received");
+      if (this->option_switches_[option] != nullptr)
+        this->option_switches_[option]->publish_state(!state);
+      return false;
+    }
+    uint8_t byte, mask;
+    option_location_(option, &byte, &mask);
+    uint8_t payload[sizeof(this->status_payload_)];
+    memcpy(payload, this->status_payload_, sizeof(payload));
+    if (mask == 0)
+      payload[byte] = state ? 1 : 0;
+    else
+      payload[byte] = state ? (payload[byte] | mask) : (payload[byte] & ~mask);
+    ESP_LOGI(TAG, "Setting option %u to %s", option, ONOFF(state));
+    if (!this->send_control_command_(CMD_SET_STATUS, payload, sizeof(payload)))
+    {
+      this->publish_status_settings_();
+      return false;
+    }
+    memcpy(this->status_payload_, payload, sizeof(payload));
+    this->publish_status_settings_();
+    this->refresh_status_ = true;
+    return true;
+  }
+
+  static uint8_t setting_select_options_(uint8_t setting)
+  {
+    switch (setting)
+    {
+    case SELECT_UNIT_TYPE:
+    case SELECT_ANALOG_PRIORITY:
+      return 2;
+    case SELECT_ENTHALPY:
+    case SELECT_EWT:
+      return 3;
+    default:
+      return 0;
+    }
+  }
+
+  // Must match the options in __init__.py.
+  static const char *setting_select_label_(uint8_t setting, uint8_t index)
+  {
+    static const char *const type[] = {"Left", "Right"};
+    static const char *const enthalpy[] = {"Absent", "Present", "Present without sensor"};
+    static const char *const ewt[] = {"Absent", "Regulated", "Unregulated"};
+    static const char *const priority[] = {"Analog inputs", "Weekly program"};
+    if (index >= setting_select_options_(setting))
+      return nullptr;
+    switch (setting)
+    {
+    case SELECT_UNIT_TYPE:
+      return type[index];
+    case SELECT_ENTHALPY:
+      return enthalpy[index];
+    case SELECT_EWT:
+      return ewt[index];
+    case SELECT_ANALOG_PRIORITY:
+      return priority[index];
+    default:
+      return nullptr;
+    }
+  }
+
+  // The raw device value behind each select, as an option index (-1 = unknown).
+  int setting_select_index_(uint8_t setting) const
+  {
+    switch (setting)
+    {
+    case SELECT_UNIT_TYPE:
+      return this->status_payload_valid_ ? static_cast<int>(this->status_payload_[2]) - 1 : -1;
+    case SELECT_ENTHALPY:
+      return this->status_payload_valid_ ? this->status_payload_[6] : -1;
+    case SELECT_EWT:
+      return this->status_payload_valid_ ? this->status_payload_[7] : -1;
+    case SELECT_ANALOG_PRIORITY:
+      return this->analog_values_valid_ ? this->analog_values_[18] : -1;
+    default:
+      return -1;
+    }
+  }
+
+  void publish_setting_select_(uint8_t setting)
+  {
+    if (setting >= SELECT_SETTING_COUNT || this->setting_selects_[setting] == nullptr)
+      return;
+    const int index = this->setting_select_index_(setting);
+    if (index < 0)
+      return;
+    if (const char *label = setting_select_label_(setting, static_cast<uint8_t>(index)))
+      this->setting_selects_[setting]->publish_state(label);
+    else
+      ESP_LOGW(TAG, "Unsupported value %d for setting select %u", index, setting);
+  }
+
+  bool set_setting_select_(uint8_t setting, size_t index)
+  {
+    if (setting >= SELECT_SETTING_COUNT || index >= setting_select_options_(setting))
+      return false;
+    if (setting == SELECT_ANALOG_PRIORITY)
+    {
+      if (!this->analog_values_valid_)
+      {
+        ESP_LOGW(TAG, "Priority cannot be changed before the analog settings are received");
+        return false;
+      }
+      uint8_t payload[CMD_SET_ANALOG_VALUES_LENGTH];
+      memcpy(payload, this->analog_values_, sizeof(payload));
+      payload[18] = static_cast<uint8_t>(index);
+      if (!this->send_control_command_(CMD_SET_ANALOG_VALUES, payload, sizeof(payload)))
+      {
+        this->publish_setting_select_(setting);
+        return false;
+      }
+      memcpy(this->analog_values_, payload, sizeof(payload));
+      this->refresh_analog_ = true;
+      this->publish_setting_select_(setting);
+      return true;
+    }
+    if (!this->status_payload_valid_)
+    {
+      ESP_LOGW(TAG, "Setting cannot be changed before the initial status is received");
+      return false;
+    }
+    static const uint8_t bytes[] = {2, 6, 7};
+    static const uint8_t offsets[] = {1, 0, 0};
+    uint8_t payload[sizeof(this->status_payload_)];
+    memcpy(payload, this->status_payload_, sizeof(payload));
+    payload[bytes[setting]] = static_cast<uint8_t>(index + offsets[setting]);
+    ESP_LOGI(TAG, "Setting %s", setting_select_label_(setting, static_cast<uint8_t>(index)));
+    if (!this->send_control_command_(CMD_SET_STATUS, payload, sizeof(payload)))
+    {
+      this->publish_setting_select_(setting);
+      return false;
+    }
+    memcpy(this->status_payload_, payload, sizeof(payload));
+    this->publish_setting_select_(setting);
+    this->refresh_status_ = true;
+    return true;
   }
 
   // --- TX functions ---
@@ -517,6 +1220,8 @@ protected:
       return false;
     }
     this->expected_reply_ = response_for_command_(command);
+    this->last_write_at_ = millis();
+    this->panel_pause_used_ = true;
 
     uint8_t message_au8_au8[MAX_MESSAGE_SIZE]{};
     message_au8_au8[0] = 0x00;
@@ -540,7 +1245,16 @@ protected:
     // add 2 bytes "STOP"
     // transmit everything to Serial
 
-    ESP_LOGVV(TAG, "TX: cmd: %02X size: %u", message_au8[1], message_au8[2]);
+    if (message_au8[2] == 0)
+    {
+      ESP_LOGV(TAG, "TX 0x%02X", message_au8[1]);
+    }
+    else
+    {
+      char hex[MAX_MESSAGE_SIZE * 3 + 1];
+      hex_frame_(hex, message_au8 + 3, message_au8[2]);
+      ESP_LOGV(TAG, "TX 0x%02X data %s", message_au8[1], hex);
+    }
 
     uint8_t txBuffer_au8[MAX_MESSAGE_SIZE]; // TX buffer
     // Start
@@ -688,12 +1402,19 @@ protected:
       // new message received:
       // remove "START" and "STOP" plus
       // eliminate double 0x07 within data area
+      // Keep the raw frame for the diagnostic below; isolation works in place.
+      uint8_t raw[MAX_MESSAGE_SIZE];
+      const uint8_t raw_length = *index_u8 + 1U;
+      memcpy(raw, rxBuffer, raw_length);
       const uint8_t checksum_index = isolateRxMessage_(rxBuffer, *index_u8);
       const uint8_t expected_checksum_index = rxBuffer[2] + 3U;
 
       if (checksum_index != expected_checksum_index)
       {
-        ESP_LOGW(TAG, "RX length mismatch for command 0x%02X: expected %u data bytes", rxBuffer[1], rxBuffer[2]);
+        char hex[MAX_MESSAGE_SIZE * 3 + 1];
+        hex_frame_(hex, raw, raw_length);
+        ESP_LOGW(TAG, "RX length mismatch for command 0x%02X: expected %u data bytes, frame %s", rxBuffer[1],
+                 rxBuffer[2], hex);
         return_val = RX_STATUS_RECEIVED_INVALID_MESSAGE;
         *index_u8 = 0U;
       }
@@ -718,6 +1439,52 @@ protected:
       *index_u8 = (1 + *index_u8) % MAX_MESSAGE_SIZE;
     }
     return return_val;
+  }
+
+  // Log the data of a reply the component does not decode (often one the
+  // ComfoSense asked for), only when it differs from the last one seen.
+  void log_undecoded_reply_(uint8_t command, const uint8_t *data, uint8_t length)
+  {
+#if ESPHOME_LOG_LEVEL >= ESPHOME_LOG_LEVEL_VERBOSE
+    if (length > MAX_MESSAGE_SIZE)
+      length = MAX_MESSAGE_SIZE;
+    uint32_t hash = 2166136261u; // FNV-1a
+    for (uint8_t i = 0; i < length; i++)
+      hash = (hash ^ data[i]) * 16777619u;
+    hash ^= length;
+    uint8_t slot = 0;
+    while (slot < this->undecoded_reply_count_ && this->undecoded_replies_[slot].command != command)
+      slot++;
+    if (slot < this->undecoded_reply_count_)
+    {
+      if (this->undecoded_replies_[slot].hash == hash)
+        return;
+    }
+    else if (slot < MAX_UNDECODED_REPLIES)
+    {
+      this->undecoded_reply_count_++;
+    }
+    if (slot < MAX_UNDECODED_REPLIES)
+      this->undecoded_replies_[slot] = {command, hash};
+    char hex[MAX_MESSAGE_SIZE * 3 + 1];
+    hex_frame_(hex, data, length);
+    ESP_LOGV(TAG, "Reply 0x%02X not decoded, %u data bytes: %s", command, length, hex);
+#endif
+  }
+
+  // "07 F0 00 ..." for diagnostics; out needs 3 bytes per input byte plus one.
+  static void hex_frame_(char *out, const uint8_t *data, uint8_t length)
+  {
+    static const char digits[] = "0123456789ABCDEF";
+    char *p = out;
+    for (uint8_t i = 0; i < length; i++)
+    {
+      if (i != 0)
+        *p++ = ' ';
+      *p++ = digits[data[i] >> 4];
+      *p++ = digits[data[i] & 0x0F];
+    }
+    *p = 0;
   }
 
   uint8_t isolateRxMessage_(uint8_t rxBuffer[], uint8_t size)
@@ -825,7 +1592,14 @@ protected:
     case RES_GET_TIME_DELAY:
       minimum_length = 8;
       break;
+    case RES_GET_INPUTS:
+      minimum_length = 2;
+      break;
+    case RES_GET_ANALOG_VALUES:
+      minimum_length = CMD_SET_ANALOG_VALUES_LENGTH;
+      break;
     default:
+      this->log_undecoded_reply_(msg_command_u8, msg_data, msg_length_u8);
       return false;
     }
     if (message_au8[0] != 0 || msg_length_u8 < minimum_length)
@@ -844,6 +1618,8 @@ protected:
         bootloader_version_received_ = true;
         log_bootloader_version_();
       }
+      if (bootloader_version != nullptr)
+        bootloader_version->publish_state(version_text_(bootloader_version_, 3, true));
       break;
     case RES_GET_FIRMWARE_VERSION:
       memcpy(firmware_version_, msg_data, std::min<size_t>(msg_length_u8, sizeof(firmware_version_)));
@@ -852,6 +1628,8 @@ protected:
         firmware_version_received_ = true;
         log_firmware_version_();
       }
+      if (firmware_version != nullptr)
+        firmware_version->publish_state(version_text_(firmware_version_, 3, true));
       break;
     case RES_GET_CONNECTOR_BOARD_VERSION:
       memcpy(connector_board_version_, msg_data, std::min<size_t>(msg_length_u8, sizeof(connector_board_version_)));
@@ -859,6 +1637,15 @@ protected:
       {
         connector_board_version_received_ = true;
         log_connector_board_version_();
+      }
+      if (connector_board_version != nullptr)
+        connector_board_version->publish_state(version_text_(connector_board_version_, 2, false));
+      if (cc_ease_version != nullptr && msg_length_u8 >= 13 && connector_board_version_[12] != 0)
+      {
+        char buffer[16];
+        snprintf(buffer, sizeof(buffer), "v%d.%02d", connector_board_version_[12] >> 4,
+                 connector_board_version_[12] & 0x0f);
+        cc_ease_version->publish_state(buffer);
       }
       break;
     case RES_GET_FAN_STATUS:
@@ -885,6 +1672,7 @@ protected:
     }
     case RES_GET_VALVE_STATUS:
     {
+      this->bypass_position_ = msg_data[0];
       if (bypass_valve != nullptr)
       {
         bypass_valve->publish_state(msg_data[0]);
@@ -964,6 +1752,7 @@ protected:
     }
     case RES_GET_VENTILATION_LEVEL:
     {
+      this->level_reply_wanted_ = false;
       ESP_LOGD(TAG, "Level %02X", msg_data[8]);
       ESP_LOGV(
           TAG, "Off ab %i - Off zu %i - Low ab %i - Low zu %i - Middle ab %i - Middle zu %i - High ab %i - High zu %i",
@@ -984,25 +1773,38 @@ protected:
         ventilation_level->publish_state(static_cast<int>(msg_data[8]) - 1);
       }
 
-      // Fan Speed. The unit never stops ventilating, so the mode is always
-      // Fan only; Absent is the Quiet fan mode, not climate mode Off.
-      mode = climate::CLIMATE_MODE_FAN_ONLY;
+      this->check_requested_level_(msg_data[8]);
+
+      // Remember running absent levels, so leaving Off can restore them.
+      if (msg_data[0] != 0 && msg_data[0] <= 100)
+        this->absent_restore_[0] = msg_data[0];
+      if (msg_data[3] != 0 && msg_data[3] <= 100)
+        this->absent_restore_[1] = msg_data[3];
+
+      // Fan Speed. Absent is a fan mode (Quiet, or its custom name). Mode Off
+      // is only offered on request: Absent with both absent levels at 0 %.
+      mode = (this->climate_off_mode_ && msg_data[8] == 0x01 && msg_data[0] == 0 && msg_data[3] == 0)
+                 ? climate::CLIMATE_MODE_OFF
+                 : climate::CLIMATE_MODE_FAN_ONLY;
       switch (msg_data[8])
       {
       case 0x00:
-        fan_mode = climate::CLIMATE_FAN_AUTO;
+        this->set_fan_mode_(climate::CLIMATE_FAN_AUTO);
         break;
       case 0x01:
-        fan_mode = climate::CLIMATE_FAN_QUIET;
+        if (this->absent_fan_mode_name_ != nullptr)
+          this->set_custom_fan_mode_(this->absent_fan_mode_name_);
+        else
+          this->set_fan_mode_(climate::CLIMATE_FAN_QUIET);
         break;
       case 0x02:
-        fan_mode = climate::CLIMATE_FAN_LOW;
+        this->set_fan_mode_(climate::CLIMATE_FAN_LOW);
         break;
       case 0x03:
-        fan_mode = climate::CLIMATE_FAN_MEDIUM;
+        this->set_fan_mode_(climate::CLIMATE_FAN_MEDIUM);
         break;
       case 0x04:
-        fan_mode = climate::CLIMATE_FAN_HIGH;
+        this->set_fan_mode_(climate::CLIMATE_FAN_HIGH);
         break;
       }
 
@@ -1020,6 +1822,9 @@ protected:
         }
         this->fan_levels_[8] = 0;
       }
+      // Sent again: keep the values written, not the unit's old ones.
+      if (this->check_written_fan_levels_(msg_data))
+        memcpy(this->fan_levels_, this->fan_levels_expected_, sizeof(this->fan_levels_));
 
       if (return_air_level_absent != nullptr)
         return_air_level_absent->publish_state(msg_data[0]);
@@ -1065,6 +1870,21 @@ protected:
         if (msg_length_u8 >= 14)
           this->append_fault_ahigh_(faults, msg_data[13]);
         error_status->publish_state(faults.empty() ? "None" : faults);
+      }
+      // Fault history (P71..P73): A, E, EA and high A bytes of each entry.
+      text_sensor::TextSensor *history[3] = {last_error, second_last_error, third_last_error};
+      for (uint8_t i = 0; i < 3; i++)
+      {
+        if (history[i] == nullptr)
+          continue;
+        std::string faults;
+        this->append_fault_bits_(faults, msg_data[2 + 2 * i], "A", 1);
+        this->append_fault_bits_(faults, msg_data[3 + 2 * i], "E", 1);
+        if (msg_length_u8 >= 11 + i)
+          this->append_fault_bits_(faults, msg_data[10 + i], "EA", 1);
+        if (msg_length_u8 >= 15 + i)
+          this->append_fault_ahigh_(faults, msg_data[14 + i]);
+        history[i]->publish_state(faults.empty() ? "None" : faults);
       }
       // Keep the binary sensor unknown when the protocol does not report a valid OK/full value.
       if (filter_status_full != nullptr && status <= 1)
@@ -1117,6 +1937,9 @@ protected:
       const uint8_t presence_bit = this->climate_use_supply_air_ ? 0x02 : 0x04;
       current_temperature = (msg_data[5] & presence_bit) ? (float)msg_data[source] / 2.0f - 20.0f : NAN;
       publish_state();
+      if (comfort_temperature_number_ != nullptr)
+        comfort_temperature_number_->publish_state(target_temperature);
+      this->publish_efficiency_(msg_data);
       break;
     }
     case RES_GET_STATUS:
@@ -1278,6 +2101,7 @@ protected:
         status_payload_[6] = msg_data[9];
         status_payload_[7] = msg_data[10];
         status_payload_valid_ = true;
+        this->publish_status_settings_();
       }
       else
       {
@@ -1350,6 +2174,8 @@ protected:
         preheating_valve->publish_state(name_preheating_valve);
       }
 
+      this->frost_active_ = msg_data[1] != 0;
+      this->frost_state_known_ = true;
       if (frost_protection_active != nullptr)
       {
         frost_protection_active->publish_state(msg_data[1] != 0);
@@ -1435,6 +2261,42 @@ protected:
       {
         extractor_hood_switch_off_delay_minutes->publish_state(msg_data[7]);
       }
+
+      bool delay_write_queued = false;
+      for (uint8_t i = 0; i < this->queued_command_count_; i++)
+        delay_write_queued |= this->queued_commands_[i].command == CMD_SET_TIME_DELAY;
+      if (!delay_write_queued)
+      {
+        memcpy(this->time_delays_, msg_data, sizeof(this->time_delays_));
+        this->time_delays_valid_ = true;
+      }
+      this->publish_time_delay_numbers_();
+      break;
+    }
+    case RES_GET_INPUTS:
+    {
+      binary_sensor::BinarySensor *step_switches[2] = {l1_switch_input, l2_switch_input};
+      for (uint8_t i = 0; i < 2; i++)
+        if (step_switches[i] != nullptr)
+          step_switches[i]->publish_state(msg_data[0] & (1u << i));
+      binary_sensor::BinarySensor *inputs[5] = {bathroom_switch_input, kitchen_hood_switch_input, external_filter_input,
+                                                heat_recovery_input, bathroom_switch_2_input};
+      for (uint8_t i = 0; i < 5; i++)
+        if (inputs[i] != nullptr)
+          inputs[i]->publish_state(msg_data[1] & (1u << i));
+      break;
+    }
+    case RES_GET_ANALOG_VALUES:
+    {
+      bool analog_write_queued = false;
+      for (uint8_t i = 0; i < this->queued_command_count_; i++)
+        analog_write_queued |= this->queued_commands_[i].command == CMD_SET_ANALOG_VALUES;
+      if (!analog_write_queued)
+      {
+        memcpy(this->analog_values_, msg_data, sizeof(this->analog_values_));
+        this->analog_values_valid_ = true;
+      }
+      this->publish_setting_select_(SELECT_ANALOG_PRIORITY);
       break;
     }
     }
@@ -1468,7 +2330,13 @@ protected:
       this->status_set_warning("No valid ComfoAir response");
       this->fan_levels_valid_ = false;
       this->status_payload_valid_ = false;
-      sensor::Sensor *measurements[] = {intake_fan_speed,
+      this->time_delays_valid_ = false;
+      this->analog_values_valid_ = false;
+      this->bypass_position_ = 0xFF;
+      this->frost_state_known_ = false;
+      sensor::Sensor *measurements[] = {heat_recovery_efficiency,
+                                        supply_air_efficiency,
+                                        intake_fan_speed,
                                         exhaust_fan_speed,
                                         intake_fan_speed_rpm,
                                         exhaust_fan_speed_rpm,
@@ -1562,16 +2430,110 @@ protected:
   void get_valve_status_()
   {
     if (bypass_valve != nullptr || bypass_valve_open != nullptr || preheating_state != nullptr ||
-        motor_current_bypass != nullptr || motor_current_preheating != nullptr)
+        motor_current_bypass != nullptr || motor_current_preheating != nullptr || heat_recovery_efficiency != nullptr ||
+        supply_air_efficiency != nullptr)
     {
       ESP_LOGD(TAG, "getting valve status");
       write_command_(CMD_GET_VALVE_STATUS, nullptr, 0);
     }
   }
 
+  bool faults_needed_() const
+  {
+    return filter_status != nullptr || filter_status_full != nullptr || error_status != nullptr ||
+           last_error != nullptr || second_last_error != nullptr || third_last_error != nullptr;
+  }
+
+  bool analog_values_needed_() const { return this->setting_selects_[SELECT_ANALOG_PRIORITY] != nullptr; }
+
+  void get_inputs_()
+  {
+    if (l1_switch_input != nullptr || l2_switch_input != nullptr || bathroom_switch_input != nullptr ||
+        kitchen_hood_switch_input != nullptr || external_filter_input != nullptr || heat_recovery_input != nullptr ||
+        bathroom_switch_2_input != nullptr)
+    {
+      ESP_LOGD(TAG, "getting inputs");
+      write_command_(CMD_GET_INPUTS, nullptr, 0);
+    }
+  }
+
+  void get_analog_values_()
+  {
+    if (this->analog_values_needed_())
+    {
+      ESP_LOGD(TAG, "getting analog values");
+      write_command_(CMD_GET_ANALOG_VALUES, nullptr, 0);
+    }
+  }
+
+  // "<name> v<major>.<minor>[ b<build>]" from a version reply. The name is up
+  // to ten characters, padded with spaces or zeros.
+  static std::string version_text_(const uint8_t *p, uint8_t name_offset, bool has_build)
+  {
+    std::string name;
+    for (uint8_t i = 0; i < 10; i++)
+    {
+      const char c = static_cast<char>(p[name_offset + i]);
+      if (c == 0)
+        break;
+      name += (c >= 0x20 && c < 0x7F) ? c : '?';
+    }
+    // Collapse padding and drop a lone "v" the connector board puts at the
+    // end of its name field ("CBC      v" -> "CBC").
+    std::string compact;
+    size_t start = 0;
+    while (start < name.size())
+    {
+      const size_t end = std::min(name.find(' ', start), name.size());
+      const std::string token = name.substr(start, end - start);
+      if (!token.empty() && !(end == name.size() && (token == "v" || token == "V")))
+        compact += (compact.empty() ? "" : " ") + token;
+      start = end + 1;
+    }
+    name = compact;
+    char buffer[24];
+    if (has_build)
+      snprintf(buffer, sizeof(buffer), "v%d.%02d b%d", p[0], p[1], p[2]);
+    else
+      snprintf(buffer, sizeof(buffer), "v%d.%02d", p[0], p[1]);
+    return name.empty() ? std::string(buffer) : name + " " + buffer;
+  }
+
+  // Heat recovery efficiency from the temperature reply (0xD2).
+  //   Exhaust side: (T3 return - T4 exhaust) / (T3 return - T1 outside)
+  //   Supply side:  (T2 supply - T1 outside) / (T3 return - T1 outside)
+  // The exhaust side is the better measure: the supply fan warms the supply
+  // air and the supply sensor sits behind it. Both are unknown while the
+  // bypass is open, frost protection runs, or indoor and outdoor are too close.
+  void publish_efficiency_(const uint8_t *msg_data)
+  {
+    if (heat_recovery_efficiency == nullptr && supply_air_efficiency == nullptr)
+      return;
+    const uint8_t present = msg_data[5];
+    const float outside = (float)msg_data[1] / 2.0f - 20.0f;
+    const float supply = (float)msg_data[2] / 2.0f - 20.0f;
+    const float ret = (float)msg_data[3] / 2.0f - 20.0f;
+    const float exhaust = (float)msg_data[4] / 2.0f - 20.0f;
+    const float delta = ret - outside;
+    const bool bypass_known = this->bypass_position_ != 0xFF;
+    const bool valid = (present & 0x05) == 0x05 && bypass_known && this->bypass_position_ == 0 &&
+                       this->frost_state_known_ && !this->frost_active_ && delta >= this->efficiency_min_delta_;
+    auto clamp = [](float value) { return std::max(0.0f, std::min(100.0f, value)); };
+    if (heat_recovery_efficiency != nullptr)
+    {
+      heat_recovery_efficiency->publish_state(valid && (present & 0x08) ? clamp((ret - exhaust) / delta * 100.0f)
+                                                                        : NAN);
+    }
+    if (supply_air_efficiency != nullptr)
+    {
+      supply_air_efficiency->publish_state(valid && (present & 0x02) ? clamp((supply - outside) / delta * 100.0f)
+                                                                     : NAN);
+    }
+  }
+
   void get_error_status_()
   {
-    if (filter_status != nullptr || filter_status_full != nullptr || error_status != nullptr)
+    if (this->faults_needed_())
     {
       ESP_LOGD(TAG, "getting error status");
       write_command_(CMD_GET_FAULTS, nullptr, 0);
@@ -1639,9 +2601,25 @@ protected:
 
   static const uint32_t BUS_TRANSACTION_TIMEOUT_MS = 500;
   static const uint32_t DISPLAY_QUIET_MS = 250;
+  // Pause of a wall panel without a proxy (see send_window_open_).
+  static const uint32_t PANEL_PAUSE_START_MS = 10;
+  static const uint32_t PANEL_PAUSE_END_MS = 90;
+  static const uint32_t PANEL_SILENT_MS = 1000;
   static const uint8_t MAX_QUEUED_COMMANDS = 4;
-  static const uint8_t MAX_QUEUED_COMMAND_DATA = CMD_SET_VENTILATION_LEVEL_LENGTH;
+  static const uint8_t MAX_QUEUED_COMMAND_DATA = CMD_SET_ANALOG_VALUES_LENGTH;
   static const uint32_t QUEUED_COMMAND_TIMEOUT_MS = 5000;
+  // Without a proxy, wait this long after a control command before the next
+  // write: the unit dropped a level command sent right after new fan levels.
+  static const uint32_t CONTROL_GAP_MS = 500;
+  uint32_t control_gap_ms_{CONTROL_GAP_MS};
+  static const uint8_t LEVEL_RETRIES = 3;
+  // The unit can take more than a second to show a new level or new fan
+  // levels; an earlier reply still shows the old values.
+  static const uint32_t LEVEL_CONFIRM_MIN_MS = 1500;
+  // Readbacks of the level after a write that got no reply.
+  static const uint8_t LEVEL_REPOLLS = 3;
+  static const uint32_t LEVEL_REPOLL_MS = 1000;
+  static const uint32_t LEVEL_CONFIRM_TIMEOUT_MS = 15000;
 
   struct QueuedCommand
   {
@@ -1656,10 +2634,10 @@ protected:
   // or queue them for loop(). Returns false when the command is rejected.
   bool send_control_command_(uint8_t command, const uint8_t *data, uint8_t length)
   {
-    if (this->queued_command_count_ == 0 && !this->in_display_quiet_window_() &&
-        this->write_command_(command, data, length))
+    if (this->queued_command_count_ == 0 && !this->in_display_quiet_window_() && !this->in_control_gap_() &&
+        this->send_window_open_() && this->write_control_(command, data, length))
       return true;
-    if (!this->has_proxy_uart_ || length > MAX_QUEUED_COMMAND_DATA)
+    if (length > MAX_QUEUED_COMMAND_DATA)
       return false;
     for (uint8_t i = 0; i < this->queued_command_count_; i++)
     {
@@ -1692,6 +2670,96 @@ protected:
     return true;
   }
 
+  bool write_control_(uint8_t command, const uint8_t *data, uint8_t length)
+  {
+    if (!this->write_command_(command, data, length))
+      return false;
+    if (!this->has_proxy_uart_)
+    {
+      this->last_control_write_ = millis();
+      this->control_gap_active_ = true;
+    }
+    if (command == CMD_SET_LEVEL)
+      this->level_written_at_ = millis();
+    if (command == CMD_SET_VENTILATION_LEVEL && length == sizeof(this->fan_levels_expected_))
+    {
+      // A resend (also one that waited in the queue) keeps the retry count.
+      const bool resend = this->fan_levels_check_ && memcmp(this->fan_levels_expected_, data, length) == 0;
+      memcpy(this->fan_levels_expected_, data, length);
+      this->fan_levels_written_at_ = millis();
+      if (!resend)
+        this->fan_levels_retries_ = LEVEL_RETRIES;
+      this->fan_levels_check_ = true;
+    }
+    return true;
+  }
+
+  // Compare a level reply with the fan levels last written. Resend them a few
+  // times if the unit did not take them (a command can get lost on the line).
+  // Returns true when the levels were sent again.
+  bool check_written_fan_levels_(const uint8_t *msg_data)
+  {
+    if (!this->fan_levels_check_)
+      return false;
+    for (uint8_t i = 0; i < this->queued_command_count_; i++)
+    {
+      if (this->queued_commands_[i].command == CMD_SET_VENTILATION_LEVEL)
+        return false; // Not sent yet.
+    }
+    static const uint8_t indexes[] = {0, 1, 2, 3, 4, 5, 10, 11};
+    bool match = true;
+    for (uint8_t i = 0; i < 8; i++)
+      match &= msg_data[indexes[i]] == this->fan_levels_expected_[i];
+    const uint32_t age = millis() - this->fan_levels_written_at_;
+    if (match || age > LEVEL_CONFIRM_TIMEOUT_MS)
+    {
+      this->fan_levels_check_ = false;
+      return false;
+    }
+    if (age < LEVEL_CONFIRM_MIN_MS)
+      return false;
+    if (this->fan_levels_retries_ == 0)
+    {
+      ESP_LOGW(TAG, "Unit did not take the new fan levels");
+      this->fan_levels_check_ = false;
+      return false;
+    }
+    this->fan_levels_retries_--;
+    ESP_LOGW(TAG, "Unit reports other fan levels than written, sending them again");
+    if (!send_control_command_(CMD_SET_VENTILATION_LEVEL, this->fan_levels_expected_,
+                               sizeof(this->fan_levels_expected_)))
+      return false;
+    this->refresh_level_ = true;
+    return true;
+  }
+
+  // Without a proxy nothing tells when the unit is done with a command, so
+  // keep a short pause after each control command.
+  bool in_control_gap_()
+  {
+    if (this->control_gap_active_ && (millis() - this->last_control_write_) >= this->control_gap_ms_)
+      this->control_gap_active_ = false;
+    // A control command also waits for the reply to a running poll.
+    const bool reply_pending = !this->has_proxy_uart_ && this->control_gap_ms_ != 0 && this->expected_reply_ != 0 &&
+                               (millis() - this->last_write_at_) < BUS_TRANSACTION_TIMEOUT_MS;
+    return this->control_gap_active_ || reply_pending;
+  }
+
+  // Without a proxy a wall panel shares the line and polls the unit every
+  // 200 ms. Its next poll comes about 165 ms after the unit's reply, so the ESP
+  // sends one frame right after that reply (after the panel's ACK) and waits
+  // for the next pause otherwise. A panel that stays silent for a second is
+  // taken as absent and the ESP sends at once.
+  bool send_window_open_() const
+  {
+    if (this->has_proxy_uart_ || this->panel_reply_at_ == 0)
+      return true;
+    const uint32_t age = millis() - this->panel_reply_at_;
+    if (age >= PANEL_SILENT_MS)
+      return true;
+    return !this->panel_pause_used_ && age >= PANEL_PAUSE_START_MS && age <= PANEL_PAUSE_END_MS;
+  }
+
   // Stay quiet briefly after a frame is mirrored, so ESP commands do not land
   // between the unit's ACK and its reply, or before the display's ACK. The
   // display's ACK ends the window (see forward_display_ack_).
@@ -1710,7 +2778,8 @@ protected:
       const bool expired = (millis() - next.queued_at) > QUEUED_COMMAND_TIMEOUT_MS;
       if (expired)
         ESP_LOGW(TAG, "Unit bus busy for too long, dropping command 0x%02X", next.command);
-      else if (this->in_display_quiet_window_() || !this->write_command_(next.command, next.data, next.length))
+      else if (this->in_display_quiet_window_() || this->in_control_gap_() || !this->send_window_open_() ||
+               !this->write_control_(next.command, next.data, next.length))
         return;
       this->queued_command_count_--;
       memmove(&this->queued_commands_[0], &this->queued_commands_[1],
@@ -1866,6 +2935,14 @@ protected:
         {
           if (this->bus_owner_ == BusOwner::ESP || !this->has_proxy_uart_)
             this->txACK_();
+          if (!this->has_proxy_uart_ && (this->expected_reply_ == 0 || buf[1] != this->expected_reply_))
+          {
+            // A reply to the wall panel: the line is free until its next poll.
+            this->panel_reply_at_ = millis();
+            this->panel_pause_used_ = false;
+          }
+          ESP_LOGV(TAG, "RX 0x%02X, %u data bytes%s", buf[1], buf[2],
+                   this->expected_reply_ != 0 && buf[1] != this->expected_reply_ ? " (not the reply awaited)" : "");
           this->parseRxMessage_(buf);
           if (this->has_proxy_uart_ && this->bus_owner_ != BusOwner::ESP)
           {
@@ -1907,13 +2984,62 @@ protected:
   uint32_t bus_busy_since_{0};
   uint32_t last_unit_rx_{0};
   uint32_t last_display_frame_{0};
+  // Last unit reply to a wall panel without a proxy, and whether the ESP
+  // already sent in the pause after it.
+  uint32_t panel_reply_at_{0};
+  bool panel_pause_used_{false};
+  bool update_deferred_{false};
   QueuedCommand queued_commands_[MAX_QUEUED_COMMANDS]{};
   uint8_t queued_command_count_{0};
+  uint32_t last_control_write_{0};
+  bool control_gap_active_{false};
+  // Level requested by set_level_ and not yet confirmed (-1: none).
+  int requested_level_{-1};
+  // Level waiting for a fan level write to be confirmed (-1: none).
+  int held_level_{-1};
+  // A level readback after a write has not been answered yet.
+  bool level_reply_wanted_{false};
+  uint8_t level_repolls_{0};
+  uint32_t level_polled_at_{0};
+  uint8_t level_retries_{0};
+  uint32_t level_written_at_{0};
+  uint32_t last_write_at_{0};
+  // Fan levels last written with 0xCF and not yet confirmed.
+  uint8_t fan_levels_expected_[CMD_SET_VENTILATION_LEVEL_LENGTH]{};
+  bool fan_levels_check_{false};
+  uint8_t fan_levels_retries_{0};
+  uint32_t fan_levels_written_at_{0};
+  // Last data of each reply that is not decoded, to log only changes.
+  struct UndecodedReply
+  {
+    uint8_t command;
+    uint32_t hash;
+  };
+  static const uint8_t MAX_UNDECODED_REPLIES = 16;
+  UndecodedReply undecoded_replies_[MAX_UNDECODED_REPLIES]{};
+  uint8_t undecoded_reply_count_{0};
   uart::UARTDevice uart_proxy_;
   int8_t update_counter_{-10};
   bool refresh_level_{false};
   bool refresh_temperatures_{false};
   bool refresh_status_{false};
+  bool refresh_time_delay_{false};
+  bool refresh_analog_{false};
+  bool refresh_faults_{false};
+  uint8_t time_delays_[CMD_SET_TIME_DELAY_LENGTH]{};
+  bool time_delays_valid_{false};
+  uint8_t analog_values_[CMD_SET_ANALOG_VALUES_LENGTH]{};
+  bool analog_values_valid_{false};
+  uint8_t bypass_position_{0xFF}; // 0xFF until the first valve reply
+  bool frost_active_{false};
+  bool frost_state_known_{false};
+  float efficiency_min_delta_{5.0f};
+  ComfoAirSettingNumber *time_delay_numbers_[SETTING_TIME_DELAY_COUNT]{};
+  ComfoAirSettingNumber *comfort_temperature_number_{nullptr};
+  ComfoAirOptionSwitch *option_switches_[OPTION_SETTING_COUNT]{};
+  ComfoAirSettingSelect *setting_selects_[SELECT_SETTING_COUNT]{};
+  ComfoAirActionButton *self_test_button_{nullptr};
+  ComfoAirActionButton *settings_reset_button_{nullptr};
   uint8_t fan_levels_[CMD_SET_VENTILATION_LEVEL_LENGTH]{};
   bool fan_levels_valid_{false};
   uint32_t started_at_{0};
@@ -1924,6 +3050,10 @@ protected:
   bool connector_board_version_received_{false};
   uint32_t communication_timeout_{90000};
   bool climate_use_supply_air_{false};
+  const char *absent_fan_mode_name_{nullptr};
+  bool climate_off_mode_{false};
+  // Last nonzero absent level per fan: exhaust, supply.
+  uint8_t absent_restore_[2]{15, 15};
   bool has_valid_response_{false};
   bool communication_timed_out_{false};
   uint8_t status_payload_[8]{0};
@@ -2027,8 +3157,120 @@ public:
   ComfoAirSyncButton *sync_button_{nullptr};
   ComfoAirFilterResetButton *filter_reset_button_{nullptr};
   ComfoAirErrorResetButton *error_reset_button_{nullptr};
+  text_sensor::TextSensor *bootloader_version{nullptr};
+  text_sensor::TextSensor *firmware_version{nullptr};
+  text_sensor::TextSensor *connector_board_version{nullptr};
+  text_sensor::TextSensor *cc_ease_version{nullptr};
+  text_sensor::TextSensor *last_error{nullptr};
+  text_sensor::TextSensor *second_last_error{nullptr};
+  text_sensor::TextSensor *third_last_error{nullptr};
+  sensor::Sensor *heat_recovery_efficiency{nullptr};
+  sensor::Sensor *supply_air_efficiency{nullptr};
+  binary_sensor::BinarySensor *l1_switch_input{nullptr};
+  binary_sensor::BinarySensor *l2_switch_input{nullptr};
+  binary_sensor::BinarySensor *bathroom_switch_input{nullptr};
+  binary_sensor::BinarySensor *kitchen_hood_switch_input{nullptr};
+  binary_sensor::BinarySensor *external_filter_input{nullptr};
+  binary_sensor::BinarySensor *heat_recovery_input{nullptr};
+  binary_sensor::BinarySensor *bathroom_switch_2_input{nullptr};
 
   // public functions
+
+  void set_bootloader_version(text_sensor::TextSensor *value) { this->bootloader_version = value; }
+  void set_firmware_version(text_sensor::TextSensor *value) { this->firmware_version = value; }
+  void set_connector_board_version(text_sensor::TextSensor *value) { this->connector_board_version = value; }
+  void set_cc_ease_version(text_sensor::TextSensor *value) { this->cc_ease_version = value; }
+  void set_last_error(text_sensor::TextSensor *value) { this->last_error = value; }
+  void set_second_last_error(text_sensor::TextSensor *value) { this->second_last_error = value; }
+  void set_third_last_error(text_sensor::TextSensor *value) { this->third_last_error = value; }
+  void set_heat_recovery_efficiency(sensor::Sensor *value) { this->heat_recovery_efficiency = value; }
+  void set_supply_air_efficiency(sensor::Sensor *value) { this->supply_air_efficiency = value; }
+  void set_l1_switch_input(binary_sensor::BinarySensor *value) { this->l1_switch_input = value; }
+  void set_l2_switch_input(binary_sensor::BinarySensor *value) { this->l2_switch_input = value; }
+  void set_bathroom_switch_input(binary_sensor::BinarySensor *value) { this->bathroom_switch_input = value; }
+  void set_kitchen_hood_switch_input(binary_sensor::BinarySensor *value) { this->kitchen_hood_switch_input = value; }
+  void set_external_filter_input(binary_sensor::BinarySensor *value) { this->external_filter_input = value; }
+  void set_heat_recovery_input(binary_sensor::BinarySensor *value) { this->heat_recovery_input = value; }
+  void set_bathroom_switch_2_input(binary_sensor::BinarySensor *value) { this->bathroom_switch_2_input = value; }
+
+  void set_time_delay_number_(uint8_t setting, ComfoAirSettingNumber *number)
+  {
+    this->time_delay_numbers_[setting] = number;
+    number->set_parent(this);
+    number->set_setting(setting);
+  }
+  void set_bathroom_switch_on_delay(ComfoAirSettingNumber *n)
+  {
+    this->set_time_delay_number_(SETTING_BATHROOM_SWITCH_ON_DELAY, n);
+  }
+  void set_bathroom_switch_off_delay(ComfoAirSettingNumber *n)
+  {
+    this->set_time_delay_number_(SETTING_BATHROOM_SWITCH_OFF_DELAY, n);
+  }
+  void set_l1_switch_off_delay(ComfoAirSettingNumber *n)
+  {
+    this->set_time_delay_number_(SETTING_L1_SWITCH_OFF_DELAY, n);
+  }
+  void set_boost_ventilation_time(ComfoAirSettingNumber *n)
+  {
+    this->set_time_delay_number_(SETTING_BOOST_VENTILATION_TIME, n);
+  }
+  void set_filter_warning_interval(ComfoAirSettingNumber *n)
+  {
+    this->set_time_delay_number_(SETTING_FILTER_WARNING_INTERVAL, n);
+  }
+  void set_rf_high_time_short(ComfoAirSettingNumber *n) { this->set_time_delay_number_(SETTING_RF_HIGH_TIME_SHORT, n); }
+  void set_rf_high_time_long(ComfoAirSettingNumber *n) { this->set_time_delay_number_(SETTING_RF_HIGH_TIME_LONG, n); }
+  void set_extractor_hood_switch_off_delay(ComfoAirSettingNumber *n)
+  {
+    this->set_time_delay_number_(SETTING_EXTRACTOR_HOOD_SWITCH_OFF_DELAY, n);
+  }
+  void set_comfort_temperature_number(ComfoAirSettingNumber *n)
+  {
+    this->comfort_temperature_number_ = n;
+    n->set_parent(this);
+    n->set_setting(SETTING_COMFORT_TEMPERATURE);
+  }
+
+  void set_option_switch_(uint8_t option, ComfoAirOptionSwitch *sw)
+  {
+    this->option_switches_[option] = sw;
+    sw->set_parent(this);
+    sw->set_option(option);
+  }
+  void set_preheating_installed(ComfoAirOptionSwitch *sw) { this->set_option_switch_(OPTION_PREHEATING, sw); }
+  void set_bypass_installed(ComfoAirOptionSwitch *sw) { this->set_option_switch_(OPTION_BYPASS, sw); }
+  void set_fireplace_installed(ComfoAirOptionSwitch *sw) { this->set_option_switch_(OPTION_FIREPLACE, sw); }
+  void set_kitchen_hood_installed(ComfoAirOptionSwitch *sw) { this->set_option_switch_(OPTION_KITCHEN_HOOD, sw); }
+  void set_postheating_installed(ComfoAirOptionSwitch *sw) { this->set_option_switch_(OPTION_POSTHEATING, sw); }
+  void set_postheating_pwm_mode(ComfoAirOptionSwitch *sw) { this->set_option_switch_(OPTION_POSTHEATING_PWM, sw); }
+
+  void set_setting_select_entity_(uint8_t setting, ComfoAirSettingSelect *sel)
+  {
+    this->setting_selects_[setting] = sel;
+    sel->set_parent(this);
+    sel->set_setting(setting);
+  }
+  void set_type_select(ComfoAirSettingSelect *sel) { this->set_setting_select_entity_(SELECT_UNIT_TYPE, sel); }
+  void set_enthalpy_select(ComfoAirSettingSelect *sel) { this->set_setting_select_entity_(SELECT_ENTHALPY, sel); }
+  void set_ewt_select(ComfoAirSettingSelect *sel) { this->set_setting_select_entity_(SELECT_EWT, sel); }
+  void set_priority_select(ComfoAirSettingSelect *sel)
+  {
+    this->set_setting_select_entity_(SELECT_ANALOG_PRIORITY, sel);
+  }
+
+  void set_self_test(ComfoAirActionButton *button)
+  {
+    this->self_test_button_ = button;
+    button->set_parent(this);
+    button->set_action(ACTION_SELF_TEST);
+  }
+  void set_settings_reset(ComfoAirActionButton *button)
+  {
+    this->settings_reset_button_ = button;
+    button->set_parent(this);
+    button->set_action(ACTION_RESET_SETTINGS);
+  }
 
   void set_type(text_sensor::TextSensor *type) { this->type = type; };
   void set_size(text_sensor::TextSensor *size) { this->size = size; };
@@ -2428,6 +3670,30 @@ inline void ComfoAirErrorResetButton::press_action()
 {
   if (this->parent_ != nullptr)
     this->parent_->error_reset();
+}
+
+inline void ComfoAirSettingNumber::control(float value)
+{
+  if (this->parent_ != nullptr)
+    this->parent_->set_setting_number_(this, value);
+}
+
+inline void ComfoAirOptionSwitch::write_state(bool state)
+{
+  if (this->parent_ != nullptr)
+    this->parent_->set_option_(this->option_, state);
+}
+
+inline void ComfoAirSettingSelect::control(size_t index)
+{
+  if (this->parent_ != nullptr)
+    this->parent_->set_setting_select_(this->setting_, index);
+}
+
+inline void ComfoAirActionButton::press_action()
+{
+  if (this->parent_ != nullptr)
+    this->parent_->run_action_(this->action_);
 }
 
 } // namespace comfoair

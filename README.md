@@ -1,5 +1,34 @@
 # ComfoAir
 
+> **This is the `comfosense-unleashed` branch of the fork
+> [Juxi98/esphome-comfoair](https://github.com/Juxi98/esphome-comfoair).**
+> It is based on [wichers/esphome-comfoair](https://github.com/wichers/esphome-comfoair)
+> 1.1.0 (with #112) and adds:
+>
+> - the settings of the ComfoSense wall panel as entities: fan levels per
+>   stage (absent may be 0 %), time delays, comfort temperature, installer
+>   options, fault history, versions, self-test and reset
+>   ([doc/comfosense.md](doc/comfosense.md));
+> - a calculated heat recovery efficiency;
+> - a climate mode Off that stops the fans and a named Absent fan mode;
+> - reliable control while a ComfoSense shares the line without `proxy_uart`:
+>   the ESP sends in the panel's pauses and checks every write against the
+>   unit's reply ([doc/controls.md](doc/controls.md)).
+>
+> Tested on a Zehnder/Wernig ComfoAir 160 (firmware CA160 v1.40, connector
+> board CBC v0.06) with a ComfoSense 67 on the KFB terminals and the ESP32 on
+> the RS232 service socket. `proxy_uart` is not tested on hardware. Changes are
+> listed under *Unreleased* in the [changelog](CHANGELOG.md).
+>
+> ```yaml
+> external_components:
+>   - source:
+>       type: git
+>       url: https://github.com/Juxi98/esphome-comfoair
+>       ref: comfosense-unleashed
+>     components: [comfoair]
+> ```
+
 ## Supported models
 
 This component implements the legacy ComfoAir serial protocol.
@@ -27,8 +56,14 @@ integration](https://github.com/remmob/comfoair).
 Port of the ComfoAir protocol to ESPHome.io firmware, which is supported by external_components.
 
 The component sends one protocol request every two seconds. After the initial
-version/status requests, the regular ten-request sensor cycle completes roughly
-every 20 seconds.
+version/status requests, the regular twelve-slot cycle completes roughly every
+24 seconds (slots without configured entities send nothing).
+
+Beyond the sensors, the component exposes the settings of the ComfoSense wall
+panel as Home Assistant entities: fan levels per stage (absent may be 0 %),
+time delays, comfort temperature, installer options, fault history, versions,
+self-test and a calculated heat recovery efficiency. See
+[doc/comfosense.md](doc/comfosense.md) for the mapping and an example.
 
 Ready-to-adapt MQTT/web-server examples are included for `esp32-s3-devkitc-1`
 and `wemos_d1_mini32` boards. They intentionally leave the Home Assistant
@@ -239,6 +274,8 @@ The climate fan mode **Quiet** selects **Absent**. Fans can still run at their
 configured absent percentages. The climate mode is always **Fan only**, because
 the unit never stops ventilating. Versions up to 1.0.0 showed Absent as fan mode
 **Off** and climate mode **Off**; fan mode Off is still accepted as Absent.
+`climate_absent_fan_mode` gives Absent its own name, and `climate_off_mode`
+adds a climate mode Off that stops the fans; see [controls](doc/controls.md).
 
 Installer-size and fan-tuning controls are opt-in. Read
 [controls and communication health](doc/controls.md) before enabling them.

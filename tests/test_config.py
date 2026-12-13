@@ -109,6 +109,22 @@ class ConfigTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("climate_temperature_source", result.stdout + result.stderr)
 
+    def test_climate_absent_and_off_mode(self):
+        """Absent keeps Quiet and Off stays hidden unless configured."""
+        result, generated = self.run_config(generate=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("set_climate_off_mode(false)", generated)
+        self.assertNotIn("set_absent_fan_mode_name(", generated)
+
+        entities = {"climate_absent_fan_mode": "Abwesend", "climate_off_mode": True}
+        result, generated = self.run_config(entities=entities, generate=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("set_climate_off_mode(true)", generated)
+        self.assertRegex(generated, r'set_absent_fan_mode_name\((?:ESPHOME_PSTR\()?"Abwesend"')
+
+        result, _ = self.run_config(entities={"climate_absent_fan_mode": ""})
+        self.assertNotEqual(result.returncode, 0)
+
     def test_explicit_size_select(self):
         """Existing named and ID-only selects still generate code."""
         for select in ({"name": "Unit size"}, {"id": "unit_size"}):
@@ -174,14 +190,7 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(icon=key):
                 self.assertTrue(validated[key].get("icon", "").startswith("mdi:"))
         self.assertEqual(validated["icon"], "mdi:hvac")
-        for key in helper_comfoair["number"]:
-            self.assertNotIn("initial_value", validated[key])
-            self.assertEqual(validated[key]["entity_category"], "config")
-            self.assertTrue(validated[key]["disabled_by_default"])
-            self.assertEqual(validated[key]["min_value"], 15)
-            self.assertEqual(validated[key]["max_value"], 95)
-            self.assertEqual(validated[key]["step"], 1)
-            self.assertEqual(validated[key]["unit_of_measurement"], "%")
+        self.check_settings(validated)
         # Home Assistant has no device class for these values. A wrong class
         # gives a warning and, for volume, a unit conversion.
         units = {
@@ -204,11 +213,53 @@ class ConfigTests(unittest.TestCase):
                 self.assertFalse(validated[key].get("device_class"))
                 self.assertEqual(validated[key].get("unit_of_measurement"), unit)
 
+    def check_settings(self, validated):
+        """Writable settings default to the unit's limits and stay hidden until enabled."""
+        # Fan levels default to the unit's limits per level (P30..P37).
+        fan_limits = {"absent": (0, 97), "low": (16, 98), "medium": (17, 99), "high": (18, 100)}
+        # Settings default to the unit's limits from the installer manual.
+        setting_limits = {
+            "bathroom_switch_on_delay": (0, 15, 1, "min"),
+            "bathroom_switch_off_delay": (0, 120, 1, "min"),
+            "l1_switch_off_delay": (0, 120, 1, "min"),
+            "boost_ventilation_time": (0, 120, 1, "min"),
+            "filter_warning_interval": (10, 26, 1, "w"),
+            "rf_high_time_short": (1, 20, 1, "min"),
+            "rf_high_time_long": (1, 120, 1, "min"),
+            "extractor_hood_switch_off_delay": (0, 120, 1, "min"),
+            "comfort_temperature_number": (12, 28, 0.5, "°C"),
+        }
+        for key in helper_comfoair["number"]:
+            with self.subTest(number=key):
+                self.assertNotIn("initial_value", validated[key])
+                self.assertEqual(validated[key]["entity_category"], "config")
+                self.assertTrue(validated[key]["disabled_by_default"])
+                if key in setting_limits:
+                    low, high, step, unit = setting_limits[key]
+                else:
+                    low, high = fan_limits[key.rsplit("_", 1)[1]]
+                    step, unit = 1, "%"
+                self.assertEqual(validated[key]["min_value"], low)
+                self.assertEqual(validated[key]["max_value"], high)
+                self.assertEqual(validated[key]["step"], step)
+                self.assertEqual(validated[key]["unit_of_measurement"], unit)
+        # Installer settings are hidden until enabled and never restored by the ESP.
+        for key in helper_comfoair["switch"] + helper_comfoair["select"]:
+            with self.subTest(setting=key):
+                self.assertEqual(validated[key]["entity_category"], "config")
+                self.assertTrue(validated[key]["disabled_by_default"])
+        for key in helper_comfoair["switch"]:
+            self.assertEqual(validated[key]["restore_mode"], "DISABLED")
+        self.assertTrue(validated["settings_reset"]["disabled_by_default"])
+        self.assertTrue(validated["self_test"]["disabled_by_default"])
+        self.assertEqual(validated["efficiency_min_temperature_difference"], 5.0)
+
     def test_fan_limits(self):
         """Reject unsupported limits and the formerly ignored initial_value."""
         for options in (
             {"min_value": 0},
-            {"max_value": 100},
+            {"min_value": 15},
+            {"max_value": 99},
             {"step": 0.5},
             {"min_value": 70, "max_value": 35},
             {"initial_value": 50},
@@ -218,6 +269,45 @@ class ConfigTests(unittest.TestCase):
                     entities={"return_air_level_low": {"name": "Low", **options}}
                 )
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        # Absent may stop a fan (0); high may run at 100 %. Old limits stay valid.
+        for key, options in (
+            ("supply_air_level_absent", {"min_value": 0, "max_value": 97}),
+            ("return_air_level_high", {"min_value": 18, "max_value": 100}),
+            ("return_air_level_medium", {"min_value": 17, "max_value": 95}),
+            ("supply_air_level_absent", {"min_value": 15, "max_value": 95}),
+        ):
+            with self.subTest(key=key, options=options):
+                result, _ = self.run_config(entities={key: {"name": key, **options}})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_setting_limits(self):
+        """Writable settings stay inside the unit's limits."""
+        for key, options in (
+            ("bathroom_switch_on_delay", {"max_value": 16}),
+            ("filter_warning_interval", {"min_value": 9}),
+            ("rf_high_time_short", {"min_value": 0}),
+            ("comfort_temperature_number", {"max_value": 30}),
+            ("comfort_temperature_number", {"step": 0.3}),
+            ("boost_ventilation_time", {"min_value": 60, "max_value": 30}),
+        ):
+            with self.subTest(key=key, options=options):
+                result, _ = self.run_config(entities={key: {"name": key, **options}})
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        result, _ = self.run_config(
+            entities={"efficiency_min_temperature_difference": 0.5}
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_select_options(self):
+        """Each select gets its own options, matching the C++ labels."""
+        entities = {key: {"name": key} for key in helper_comfoair["select"]}
+        result, generated = self.run_config(entities=entities, generate=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for label in ("Large", "Right", "Present without sensor", "Unregulated", "Weekly program"):
+            self.assertIn(f'"{label}"', generated)
+        header = (ROOT / "components/comfoair/comfoair.h").read_text()
+        for label in ("Left", "Right", "Present without sensor", "Unregulated", "Analog inputs"):
+            self.assertIn(f'"{label}"', header)
 
     def test_invalid_uart(self):
         """Invalid UART settings fail before compilation with useful errors."""

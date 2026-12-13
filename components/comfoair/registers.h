@@ -152,8 +152,8 @@ Byte[1] = Switching inputs: (1 = active / 0 = inactive)
     0x08 = heat recovery (WTW)
     0x10 = bathroom switch 2 (luxe)
 */
-#define CMD_GET_INPUTS 0x03 // todo missing
-#define RES_GET_INPUTS 0x04 // todo missing
+#define CMD_GET_INPUTS 0x03 // update case 10
+#define RES_GET_INPUTS 0x04 // implemented
 
 /*
 Data: -
@@ -277,8 +277,8 @@ Byte[16] = Analog RF Max Setting (%)
 Byte[17] = Analog RF setpoint (%)
 Byte[18] = Priority control (0 = analog inputs / 1 = weekly program)
 */
-#define CMD_GET_ANALOG_VALUES 0x9D // todo missing
-#define RES_GET_ANALOG_VALUES 0x9E // todo missing
+#define CMD_GET_ANALOG_VALUES 0x9D // update case 11
+#define RES_GET_ANALOG_VALUES 0x9E // implemented
 
 /*
 Data: -
@@ -600,7 +600,8 @@ Byte[18] = Priority control (0 = analog inputs / 1 = weekly program)
 
 Response: ACK
 */
-#define CMD_SET_ANALOG_VALUES 0x9F // todo missing
+#define CMD_SET_ANALOG_VALUES 0x9F // implemented (priority, P58)
+#define CMD_SET_ANALOG_VALUES_LENGTH 19
 #define RES_SET_ANALOG_VALUES COMMAND_HEAD_ACK
 
 /*
@@ -616,7 +617,8 @@ Byte[7] = Kitchen hood switch-off delay (min)
 
 Response: ACK
 */
-#define CMD_SET_TIME_DELAY 0xCB // todo missing
+#define CMD_SET_TIME_DELAY 0xCB // implemented
+#define CMD_SET_TIME_DELAY_LENGTH 8
 #define RES_SET_TIME_DELAY COMMAND_HEAD_ACK
 
 /*
@@ -633,7 +635,7 @@ Byte[8] =
 
 Response: ACK
 */
-#define CMD_SET_VENTILATION_LEVEL 0xCF // todo missing
+#define CMD_SET_VENTILATION_LEVEL 0xCF // implemented
 #define CMD_SET_VENTILATION_LEVEL_LENGTH 9
 #define RES_SET_VENTILATION_LEVEL COMMAND_HEAD_ACK
 
@@ -665,7 +667,7 @@ Byte[7] = EWT present (1 = regulated / 0 = absent / 2 = unregulated)
 
 Response: ACK
 */
-#define CMD_SET_STATUS 0xD7 // todo missing
+#define CMD_SET_STATUS 0xD7 // implemented
 #define RES_SET_STATUS COMMAND_HEAD_ACK
 
 /*

@@ -63,6 +63,8 @@ public:
   using ComfoAirComponent::checkRx_;
   using ComfoAirComponent::connector_board_version_;
   using ComfoAirComponent::connector_board_version_received_;
+  using ComfoAirComponent::control_gap_ms_;
+  using ComfoAirComponent::fan_levels_written_at_;
   using ComfoAirComponent::firmware_version_;
   using ComfoAirComponent::firmware_version_received_;
   using ComfoAirComponent::last_command_sent_;
@@ -70,12 +72,17 @@ public:
   using ComfoAirComponent::last_health_check_;
   using ComfoAirComponent::last_unit_rx_;
   using ComfoAirComponent::last_valid_response_;
+  using ComfoAirComponent::level_polled_at_;
+  using ComfoAirComponent::panel_reply_at_;
+  using ComfoAirComponent::level_written_at_;
   using ComfoAirComponent::parseRxMessage_;
   using ComfoAirComponent::queued_command_count_;
   using ComfoAirComponent::queued_commands_;
   using ComfoAirComponent::send_control_command_;
   using ComfoAirComponent::update_counter_;
   using ComfoAirComponent::write_command_;
+  // Most tests send commands back to back; the pause is tested on its own.
+  TestComfoAir() { this->control_gap_ms_ = 0; }
 };
 
 // Display proxy: the unit is on uart, the ComfoSense display on display.
@@ -519,6 +526,7 @@ inline void run_decoder_tests()
   }
 
   // The reset buttons send command 0xDB with different payloads.
+  component.panel_reply_at_ = 0; // The frames fed back above count as a wall panel.
   comfoair::ComfoAirFilterResetButton filter_reset;
   comfoair::ComfoAirErrorResetButton error_reset;
   component.set_filter_reset(&filter_reset);
@@ -744,6 +752,615 @@ inline void run_control_tests()
   CHECK(motor_uart.output == std::vector<uint8_t>({7, 0xF0, 0, CMD_GET_VALVE_STATUS, 0, 0xBA, 7, 0x0F}));
 }
 
+// Builds the wire frame the component must send for a write command.
+inline std::vector<uint8_t> expected_frame(uint8_t command, std::initializer_list<uint8_t> payload)
+{
+  std::vector<uint8_t> frame{7, 0xF0, 0, command, uint8_t(payload.size())};
+  unsigned sum = 0xAD + command + payload.size();
+  for (uint8_t byte : payload)
+  {
+    frame.push_back(byte);
+    if (byte == 7)
+      frame.push_back(7);
+    sum += byte;
+  }
+  frame.push_back(uint8_t(sum));
+  if (uint8_t(sum) == 7)
+    frame.push_back(7);
+  frame.push_back(7);
+  frame.push_back(0x0F);
+  return frame;
+}
+
+// Writable settings, fault history, versions and the efficiency calculation.
+inline void run_extension_tests()
+{
+  using namespace esphome;
+  auto make_decoder = [](TestComfoAir &component)
+  {
+    return [&component](uint8_t command, std::initializer_list<uint8_t> payload)
+    {
+      std::vector<uint8_t> message{0, command, uint8_t(payload.size())};
+      message.insert(message.end(), payload.begin(), payload.end());
+      CHECK(component.parseRxMessage_(message.data()));
+    };
+  };
+
+  {
+    // Replies the component does not decode are not handled, also when more
+    // kinds arrive than are remembered for the change log.
+    TestComfoAir component;
+    for (int round = 0; round < 2; ++round)
+    {
+      for (uint8_t command = 0x20; command < 0x20 + 2 * 20; command += 2) // None decoded.
+      {
+        std::vector<uint8_t> message{0, command, 3, uint8_t(round), 0x07, 0xFF};
+        CHECK(!component.parseRxMessage_(message.data()));
+      }
+    }
+    std::vector<uint8_t> empty{0, 0x3C, 0};
+    CHECK(!component.parseRxMessage_(empty.data()));
+  }
+
+  {
+    // Fan levels: absent may be 0, each level has its own range, and every
+    // level stays above the one below (like the ComfoSense).
+    TestUART uart;
+    TestComfoAir component;
+    component.set_uart_parent(&uart);
+    auto decode = make_decoder(component);
+    comfoair::ComfoAirNumber supply_absent;
+    supply_absent.traits.set_min_value(0);
+    supply_absent.traits.set_max_value(100);
+    supply_absent.traits.set_step(1);
+    component.set_supply_air_level_absent(&supply_absent);
+    CHECK(!component.set_fan_level(1, 0, 0)); // No baseline yet.
+    CHECK(uart.output.empty());
+    decode(RES_GET_VENTILATION_LEVEL, {15, 25, 50, 15, 25, 50, 25, 25, 2, 1, 70, 70});
+    supply_absent.make_call().set_value(0).perform();
+    CHECK(uart.output == expected_frame(CMD_SET_VENTILATION_LEVEL, {15, 25, 50, 0, 25, 50, 70, 70, 0}));
+    CHECK(supply_absent.state == 15); // Shown as changed only after readback.
+    decode(RES_GET_VENTILATION_LEVEL, {15, 25, 50, 0, 25, 50, 25, 25, 2, 1, 70, 70});
+    CHECK(supply_absent.state == 0);
+    uart.output.clear();
+    supply_absent.make_call().set_value(10).perform(); // 1..14 is not allowed.
+    CHECK(uart.output.empty() && supply_absent.state == 0);
+    CHECK(!component.set_fan_level(0, 1, 15)); // Low needs 16..98.
+    CHECK(!component.set_fan_level(0, 1, 50)); // Low must stay below medium.
+    CHECK(!component.set_fan_level(0, 0, 25)); // Absent must stay below low.
+    CHECK(!component.set_fan_level(0, 2, 24.5f));
+    CHECK(uart.output.empty());
+    CHECK(component.set_fan_level(1, 1, 16)); // Supply absent is 0, so low has no lower bound but 16.
+    CHECK(component.set_fan_level(0, 3, 100));
+    CHECK(uart.output ==
+          []
+          {
+            auto frames = expected_frame(CMD_SET_VENTILATION_LEVEL, {15, 25, 50, 0, 16, 50, 70, 70, 0});
+            auto second = expected_frame(CMD_SET_VENTILATION_LEVEL, {15, 25, 50, 0, 16, 50, 100, 70, 0});
+            frames.insert(frames.end(), second.begin(), second.end());
+            return frames;
+          }());
+  }
+
+  {
+    // Optional climate Off and a named Absent fan mode: Off stops both fans at
+    // the absent level, any fan mode or Fan only brings the old values back.
+    TestUART uart;
+    TestComfoAir component;
+    component.set_uart_parent(&uart);
+    component.set_absent_fan_mode_name("Abwesend");
+    component.set_climate_off_mode(true);
+    component.setup();
+    auto decode = make_decoder(component);
+    const auto traits = component.get_traits();
+    CHECK(traits.supports_mode(climate::CLIMATE_MODE_OFF) && traits.supports_mode(climate::CLIMATE_MODE_FAN_ONLY));
+    CHECK(!traits.supports_fan_mode(climate::CLIMATE_FAN_QUIET) && traits.supports_fan_mode(climate::CLIMATE_FAN_AUTO));
+    CHECK(traits.supports_custom_fan_mode("Abwesend"));
+    auto level_frame = [](uint8_t level) { return expected_frame(CMD_SET_LEVEL, {level}); };
+    auto join = [](std::vector<uint8_t> a, const std::vector<uint8_t> &b)
+    {
+      a.insert(a.end(), b.begin(), b.end());
+      return a;
+    };
+
+    decode(RES_GET_VENTILATION_LEVEL, {20, 35, 50, 18, 36, 51, 35, 36, 3, 1, 70, 71});
+    CHECK(component.mode == climate::CLIMATE_MODE_FAN_ONLY && component.fan_mode == climate::CLIMATE_FAN_MEDIUM);
+    CHECK(!component.has_custom_fan_mode());
+
+    auto off = component.make_call();
+    off.set_mode(climate::CLIMATE_MODE_OFF);
+    off.perform();
+    CHECK(uart.output ==
+          join(expected_frame(CMD_SET_VENTILATION_LEVEL, {0, 35, 50, 0, 36, 51, 70, 71, 0}), level_frame(1)));
+    decode(RES_GET_VENTILATION_LEVEL, {0, 35, 50, 0, 36, 51, 0, 0, 1, 1, 70, 71});
+    CHECK(component.mode == climate::CLIMATE_MODE_OFF);
+    CHECK(component.get_custom_fan_mode() == "Abwesend");
+
+    // Absent restores the last running values (20/18 %), then selects Absent.
+    uart.output.clear();
+    auto absent = component.make_call();
+    absent.set_fan_mode("Abwesend");
+    absent.perform();
+    CHECK(uart.output ==
+          join(expected_frame(CMD_SET_VENTILATION_LEVEL, {20, 35, 50, 18, 36, 51, 70, 71, 0}), level_frame(1)));
+    decode(RES_GET_VENTILATION_LEVEL, {20, 35, 50, 18, 36, 51, 20, 18, 1, 1, 70, 71});
+    CHECK(component.mode == climate::CLIMATE_MODE_FAN_ONLY && component.get_custom_fan_mode() == "Abwesend");
+
+    // Already running: Absent only selects the level.
+    uart.output.clear();
+    absent.perform();
+    CHECK(uart.output == level_frame(1));
+
+    // After a restart while off, 15 % is used; Fan only restores without a level change.
+    TestUART uart2;
+    TestComfoAir fresh;
+    fresh.set_uart_parent(&uart2);
+    fresh.set_absent_fan_mode_name("Abwesend");
+    fresh.set_climate_off_mode(true);
+    fresh.setup();
+    auto decode2 = make_decoder(fresh);
+    decode2(RES_GET_VENTILATION_LEVEL, {0, 35, 50, 0, 36, 51, 0, 0, 1, 1, 70, 71});
+    CHECK(fresh.mode == climate::CLIMATE_MODE_OFF);
+    auto fan_only = fresh.make_call();
+    fan_only.set_mode(climate::CLIMATE_MODE_FAN_ONLY);
+    fan_only.perform();
+    CHECK(uart2.output == expected_frame(CMD_SET_VENTILATION_LEVEL, {15, 35, 50, 15, 36, 51, 70, 71, 0}));
+    decode2(RES_GET_VENTILATION_LEVEL, {15, 35, 50, 15, 36, 51, 15, 15, 1, 1, 70, 71});
+    CHECK(fresh.mode == climate::CLIMATE_MODE_FAN_ONLY);
+
+    // Absent at 0 % without the Off option stays Fan only (default component).
+    TestComfoAir plain;
+    plain.set_uart_parent(&uart2);
+    plain.setup();
+    auto decode3 = make_decoder(plain);
+    decode3(RES_GET_VENTILATION_LEVEL, {0, 35, 50, 0, 36, 51, 0, 0, 1, 1, 70, 71});
+    CHECK(plain.mode == climate::CLIMATE_MODE_FAN_ONLY && plain.fan_mode == climate::CLIMATE_FAN_QUIET);
+  }
+
+  {
+    // Without a proxy, a command right after another waits in the queue until
+    // the pause is over; polls wait too. The unit dropped a level command sent
+    // directly after new fan levels, so the level waits until the unit reports
+    // the new fan levels.
+    TestUART uart;
+    TestComfoAir component;
+    component.set_uart_parent(&uart);
+    component.set_climate_off_mode(true);
+    component.setup();
+    component.control_gap_ms_ = 500;
+    auto decode = make_decoder(component);
+    decode(RES_GET_VENTILATION_LEVEL, {15, 35, 50, 15, 36, 51, 35, 36, 3, 1, 70, 71});
+    uart.output.clear();
+    auto off = component.make_call();
+    off.set_mode(climate::CLIMATE_MODE_OFF);
+    off.perform();
+    CHECK(uart.output == expected_frame(CMD_SET_VENTILATION_LEVEL, {0, 35, 50, 0, 36, 51, 70, 71, 0}));
+    CHECK(component.queued_command_count_ == 0);
+    component.loop();
+    component.update();
+    CHECK(uart.output == expected_frame(CMD_SET_VENTILATION_LEVEL, {0, 35, 50, 0, 36, 51, 70, 71, 0}));
+    component.control_gap_ms_ = 1; // The pause is over.
+    esphome::delay(2);
+    uart.output.clear();
+    component.loop();
+    CHECK(uart.output.empty()); // Fan levels not confirmed yet.
+    decode(RES_GET_VENTILATION_LEVEL, {0, 35, 50, 0, 36, 51, 35, 36, 3, 1, 70, 71});
+    esphome::delay(2);
+    component.loop();
+    CHECK(uart.output == expected_frame(CMD_SET_LEVEL, {1}));
+    CHECK(component.queued_command_count_ == 0);
+
+    // A level held for fan levels the unit never takes goes out after the retries.
+    uart.output.clear();
+    esphome::delay(2);
+    auto high = component.make_call();
+    high.set_fan_mode(climate::CLIMATE_FAN_HIGH);
+    high.perform();
+    const auto restore = expected_frame(CMD_SET_VENTILATION_LEVEL, {15, 35, 50, 15, 36, 51, 70, 71, 0});
+    CHECK(uart.output == restore);
+    const std::initializer_list<uint8_t> stopped = {0, 35, 50, 0, 36, 51, 0, 0, 1, 1, 70, 71};
+    for (int attempt = 0; attempt < 4; ++attempt)
+    {
+      uart.output.clear();
+      component.fan_levels_written_at_ = esphome::millis() - 2000;
+      decode(RES_GET_VENTILATION_LEVEL, stopped);
+      esphome::delay(2);
+      component.loop();
+      component.loop();
+      CHECK(uart.output == (attempt < 3 ? restore : expected_frame(CMD_SET_LEVEL, {4})));
+    }
+  }
+
+  {
+    // Fan levels the unit does not report afterwards are sent again, at most three times.
+    TestUART uart;
+    TestComfoAir component;
+    component.set_uart_parent(&uart);
+    auto decode = make_decoder(component);
+    const std::initializer_list<uint8_t> old_levels = {0, 25, 50, 0, 25, 50, 0, 0, 1, 1, 70, 70};
+    decode(RES_GET_VENTILATION_LEVEL, old_levels);
+    CHECK(component.set_fan_level(1, 0, 15));
+    const auto written = expected_frame(CMD_SET_VENTILATION_LEVEL, {0, 25, 50, 15, 25, 50, 70, 70, 0});
+    CHECK(uart.output == written);
+    uart.output.clear();
+    decode(RES_GET_VENTILATION_LEVEL, old_levels); // Reply to an older poll: no resend.
+    CHECK(uart.output.empty());
+    for (int attempt = 0; attempt < 3; ++attempt)
+    {
+      component.fan_levels_written_at_ = esphome::millis() - 2000;
+      decode(RES_GET_VENTILATION_LEVEL, old_levels);
+      CHECK(uart.output == written);
+      uart.output.clear();
+    }
+    // The cache keeps the values written, so another change builds on them.
+    CHECK(component.set_fan_level(0, 0, 15));
+    CHECK(uart.output == expected_frame(CMD_SET_VENTILATION_LEVEL, {15, 25, 50, 15, 25, 50, 70, 70, 0}));
+    uart.output.clear();
+    decode(RES_GET_VENTILATION_LEVEL, {15, 25, 50, 15, 25, 50, 15, 15, 1, 1, 70, 70});
+    component.fan_levels_written_at_ = esphome::millis() - 2000;
+    decode(RES_GET_VENTILATION_LEVEL, {15, 25, 50, 15, 25, 50, 15, 15, 1, 1, 70, 70});
+    CHECK(uart.output.empty()); // Confirmed: no further check.
+  }
+
+  {
+    // Without a proxy, the ESP sends in the pause after a reply to the wall
+    // panel, one frame per pause, and at once when the panel is silent.
+    TestUART uart;
+    TestComfoAir component;
+    component.set_uart_parent(&uart);
+    component.setup();
+    auto decode = make_decoder(component);
+    decode(RES_GET_VENTILATION_LEVEL, {15, 35, 50, 15, 36, 51, 35, 36, 3, 1, 70, 71});
+    const auto panel_reply = expected_frame(RES_GET_TEMPERATURES, {60, 80, 82, 64, 0, 0, 0, 0, 0});
+    uart.input.insert(uart.input.end(), panel_reply.begin(), panel_reply.end());
+    component.loop(); // Not asked for by the ESP: a reply to the panel.
+    CHECK(component.panel_reply_at_ != 0);
+    uart.output.clear();
+    auto high = component.make_call();
+    high.set_fan_mode(climate::CLIMATE_FAN_HIGH);
+    high.perform();
+    CHECK(uart.output.empty() && component.queued_command_count_ == 1); // Panel's ACK not over yet.
+    component.panel_reply_at_ = esphome::millis() - 20;
+    component.loop();
+    CHECK(uart.output == expected_frame(CMD_SET_LEVEL, {4}));
+    // The pause is used: the readback waits for the next one, and loop() sends it then.
+    uart.output.clear();
+    component.update_counter_ = 4;
+    component.update();
+    CHECK(uart.output.empty());
+    uart.input.insert(uart.input.end(), panel_reply.begin(), panel_reply.end());
+    component.loop(); // Reads the reply (and ACKs it).
+    uart.output.clear();
+    component.panel_reply_at_ = esphome::millis() - 20;
+    component.loop();
+    CHECK(uart.output == expected_frame(CMD_GET_VENTILATION_LEVEL, {})); // Readback of the level.
+    // Too late in the pause: the panel polls again soon.
+    uart.input.insert(uart.input.end(), panel_reply.begin(), panel_reply.end());
+    component.loop();
+    uart.output.clear();
+    component.panel_reply_at_ = esphome::millis() - 150;
+    component.update();
+    component.loop();
+    CHECK(uart.output.empty());
+    // A silent panel does not hold the ESP back.
+    component.panel_reply_at_ = esphome::millis() - 1100;
+    component.loop();
+    CHECK(!uart.output.empty());
+  }
+
+  {
+    // Without a proxy, a control command waits for the reply to a running poll.
+    TestUART uart;
+    TestComfoAir component;
+    component.set_uart_parent(&uart);
+    component.setup();
+    component.control_gap_ms_ = 500;
+    auto decode = make_decoder(component);
+    const std::initializer_list<uint8_t> medium = {15, 35, 50, 15, 36, 51, 35, 36, 3, 1, 70, 71};
+    decode(RES_GET_VENTILATION_LEVEL, medium);
+    CHECK(component.write_command_(CMD_GET_VENTILATION_LEVEL, nullptr, 0));
+    uart.output.clear();
+    auto high = component.make_call();
+    high.set_fan_mode(climate::CLIMATE_FAN_HIGH);
+    high.perform();
+    CHECK(uart.output.empty() && component.queued_command_count_ == 1);
+    const auto reply = expected_frame(RES_GET_VENTILATION_LEVEL, medium);
+    uart.input.insert(uart.input.end(), reply.begin(), reply.end());
+    component.loop(); // Reads the reply (and ACKs it).
+    uart.output.clear();
+    component.loop();
+    CHECK(uart.output == expected_frame(CMD_SET_LEVEL, {4}));
+  }
+
+  {
+    // A level the unit does not report afterwards is sent again, at most three times.
+    TestUART uart;
+    TestComfoAir component;
+    component.set_uart_parent(&uart);
+    component.setup();
+    auto decode = make_decoder(component);
+    const std::initializer_list<uint8_t> medium = {15, 35, 50, 15, 36, 51, 35, 36, 3, 1, 70, 71};
+    decode(RES_GET_VENTILATION_LEVEL, medium);
+    uart.output.clear();
+    auto high = component.make_call();
+    high.set_fan_mode(climate::CLIMATE_FAN_HIGH);
+    high.perform();
+    CHECK(uart.output == expected_frame(CMD_SET_LEVEL, {4}));
+    uart.output.clear();
+    decode(RES_GET_VENTILATION_LEVEL, medium); // Reply to an older poll: no resend.
+    CHECK(uart.output.empty());
+    for (int attempt = 0; attempt < 3; ++attempt)
+    {
+      component.level_written_at_ = esphome::millis() - 2000;
+      decode(RES_GET_VENTILATION_LEVEL, medium);
+      CHECK(uart.output == expected_frame(CMD_SET_LEVEL, {4}));
+      uart.output.clear();
+    }
+    component.level_written_at_ = esphome::millis() - 2000;
+    decode(RES_GET_VENTILATION_LEVEL, medium); // Retries used up.
+    decode(RES_GET_VENTILATION_LEVEL, medium);
+    CHECK(uart.output.empty());
+
+    // A confirmed level ends the check; Auto is never checked.
+    high.perform();
+    uart.output.clear();
+    component.level_written_at_ = esphome::millis() - 2000;
+    decode(RES_GET_VENTILATION_LEVEL, {15, 35, 50, 15, 36, 51, 70, 71, 4, 1, 70, 71});
+    decode(RES_GET_VENTILATION_LEVEL, medium);
+    CHECK(uart.output.empty());
+    auto automatic = component.make_call();
+    automatic.set_fan_mode(climate::CLIMATE_FAN_AUTO);
+    automatic.perform();
+    uart.output.clear();
+    component.level_written_at_ = esphome::millis() - 2000;
+    decode(RES_GET_VENTILATION_LEVEL, medium);
+    CHECK(uart.output.empty());
+  }
+
+  {
+    // A reply within 1.5 s of a (re)sent level does not trigger a resend.
+    TestUART uart;
+    TestComfoAir component;
+    component.set_uart_parent(&uart);
+    component.setup();
+    auto decode = make_decoder(component);
+    const std::initializer_list<uint8_t> medium = {15, 35, 50, 15, 36, 51, 35, 36, 3, 1, 70, 71};
+    decode(RES_GET_VENTILATION_LEVEL, medium);
+    auto high = component.make_call();
+    high.set_fan_mode(climate::CLIMATE_FAN_HIGH);
+    high.perform();
+    component.level_written_at_ = esphome::millis() - 2000;
+    uart.output.clear();
+    decode(RES_GET_VENTILATION_LEVEL, medium);
+    CHECK(uart.output == expected_frame(CMD_SET_LEVEL, {4})); // First resend.
+    uart.output.clear();
+    component.level_written_at_ = esphome::millis() - 1000;
+    decode(RES_GET_VENTILATION_LEVEL, medium);
+    CHECK(uart.output.empty());
+    component.level_written_at_ = esphome::millis() - 2000;
+    decode(RES_GET_VENTILATION_LEVEL, medium);
+    CHECK(uart.output == expected_frame(CMD_SET_LEVEL, {4}));
+  }
+
+  {
+    // A readback after a write that gets no reply is asked again while the
+    // write waits for its confirmation, and no longer once that timed out.
+    TestUART uart;
+    TestComfoAir component;
+    component.set_uart_parent(&uart);
+    component.setup();
+    auto decode = make_decoder(component);
+    decode(RES_GET_VENTILATION_LEVEL, {15, 35, 50, 15, 36, 51, 35, 36, 3, 1, 70, 71});
+    CHECK(component.set_fan_level(1, 0, 20));
+    component.update_counter_ = 4; // The cycle polls the level only in slot 3.
+    const auto readback = expected_frame(CMD_GET_VENTILATION_LEVEL, {});
+    uart.output.clear();
+    component.update();
+    CHECK(uart.output == readback);
+    for (int attempt = 0; attempt < 5; ++attempt)
+    {
+      uart.output.clear();
+      component.update(); // Too early: the normal cycle continues.
+      CHECK(uart.output != readback);
+      uart.output.clear();
+      component.level_polled_at_ = esphome::millis() - 1100;
+      component.update();
+      CHECK(uart.output == readback);
+    }
+    component.fan_levels_written_at_ = esphome::millis() - 16000;
+    uart.output.clear();
+    component.level_polled_at_ = esphome::millis() - 1100;
+    component.update();
+    CHECK(uart.output != readback);
+  }
+
+  {
+    // A reply that comes too early to be checked does not end the readbacks
+    // (seen on a unit: the next check then waited 10 s for the poll cycle).
+    TestUART uart;
+    TestComfoAir component;
+    component.set_uart_parent(&uart);
+    component.setup();
+    auto decode = make_decoder(component);
+    decode(RES_GET_VENTILATION_LEVEL, {15, 35, 50, 15, 36, 51, 35, 36, 3, 1, 70, 71});
+    CHECK(component.set_fan_level(1, 0, 20));
+    component.update_counter_ = 4;
+    const auto readback = expected_frame(CMD_GET_VENTILATION_LEVEL, {});
+    component.update();
+    decode(RES_GET_VENTILATION_LEVEL, {15, 35, 50, 15, 36, 51, 35, 36, 3, 1, 70, 71}); // Old levels, early.
+    uart.output.clear();
+    component.level_polled_at_ = esphome::millis() - 1100;
+    component.update();
+    CHECK(uart.output == readback);
+    // A reply ends the readbacks.
+    CHECK(component.set_fan_level(1, 0, 25));
+    component.update();
+    decode(RES_GET_VENTILATION_LEVEL, {15, 35, 50, 25, 36, 51, 35, 36, 3, 1, 70, 71});
+    uart.output.clear();
+    component.level_polled_at_ = esphome::millis() - 1100;
+    component.update();
+    CHECK(uart.output != readback);
+  }
+
+  {
+    // Time delays are written as one block from the last reply.
+    TestUART uart;
+    TestComfoAir component;
+    component.set_uart_parent(&uart);
+    auto decode = make_decoder(component);
+    comfoair::ComfoAirSettingNumber filter_weeks, bath_on;
+    filter_weeks.traits.set_min_value(10);
+    filter_weeks.traits.set_max_value(26);
+    filter_weeks.traits.set_step(1);
+    component.set_filter_warning_interval(&filter_weeks);
+    component.set_bathroom_switch_on_delay(&bath_on);
+    CHECK(!component.set_time_delay(comfoair::SETTING_FILTER_WARNING_INTERVAL, 20)); // No baseline yet.
+    CHECK(uart.output.empty());
+    decode(RES_GET_TIME_DELAY, {5, 30, 0, 60, 16, 10, 30, 7});
+    CHECK(filter_weeks.state == 16 && bath_on.state == 5);
+    filter_weeks.make_call().set_value(26).perform();
+    CHECK(uart.output == expected_frame(CMD_SET_TIME_DELAY, {5, 30, 0, 60, 26, 10, 30, 7}));
+    uart.output.clear();
+    component.update(); // Read back promptly.
+    CHECK(uart.output ==
+          std::vector<uint8_t>({7, 0xF0, 0, CMD_GET_TIME_DELAY, 0, uint8_t(0xAD + CMD_GET_TIME_DELAY), 7, 0x0F}));
+    uart.output.clear();
+    CHECK(!component.set_time_delay(comfoair::SETTING_BATHROOM_SWITCH_ON_DELAY, 16)); // P21 is 0..15.
+    CHECK(!component.set_time_delay(comfoair::SETTING_RF_HIGH_TIME_SHORT, 0));        // P25 is 1..20.
+    CHECK(!component.set_time_delay(comfoair::SETTING_TIME_DELAY_COUNT, 1));
+    CHECK(uart.output.empty());
+  }
+
+  {
+    // Installer options and selects: read-modify-write of the status block.
+    TestUART uart;
+    TestComfoAir component;
+    component.set_uart_parent(&uart);
+    auto decode = make_decoder(component);
+    comfoair::ComfoAirOptionSwitch fireplace, bypass;
+    comfoair::ComfoAirSettingSelect type, priority;
+    type.traits.set_options({"Left", "Right"});
+    priority.traits.set_options({"Analog inputs", "Weekly program"});
+    component.set_fireplace_installed(&fireplace);
+    component.set_bypass_installed(&bypass);
+    component.set_type_select(&type);
+    component.set_priority_select(&priority);
+    fireplace.turn_on();
+    CHECK(uart.output.empty()); // No baseline yet.
+    decode(RES_GET_STATUS, {0, 1, 2, 2, 0x02, 0, 0xFF, 0x03, 0x7F, 0, 0});
+    CHECK(bypass.state && !fireplace.state);
+    CHECK(type.active_index().value_or(9) == 1);
+    fireplace.turn_on();
+    CHECK(uart.output == expected_frame(CMD_SET_STATUS, {0, 1, 2, 2, 0x03, 0, 0, 0}));
+    CHECK(fireplace.state);
+    uart.output.clear();
+    bypass.turn_off();
+    CHECK(uart.output == expected_frame(CMD_SET_STATUS, {0, 0, 2, 2, 0x03, 0, 0, 0}));
+    uart.output.clear();
+    type.make_call().set_option("Left").perform();
+    CHECK(uart.output == expected_frame(CMD_SET_STATUS, {0, 0, 1, 2, 0x03, 0, 0, 0}));
+    uart.output.clear();
+
+    // Priority (P58) lives in the analog block, written as a whole.
+    priority.make_call().set_option("Weekly program").perform();
+    CHECK(uart.output.empty()); // No baseline yet.
+    decode(RES_GET_ANALOG_VALUES, {0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0});
+    CHECK(priority.active_index().value_or(9) == 0);
+    priority.make_call().set_option("Weekly program").perform();
+    CHECK(uart.output ==
+          expected_frame(CMD_SET_ANALOG_VALUES, {0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 1}));
+  }
+
+  {
+    // Fault history, versions, actions and comfort temperature.
+    TestUART uart;
+    TestComfoAir component;
+    component.set_uart_parent(&uart);
+    component.setup();
+    auto decode = make_decoder(component);
+    text_sensor::TextSensor last, second, third, firmware, connector;
+    component.set_last_error(&last);
+    component.set_second_last_error(&second);
+    component.set_third_last_error(&third);
+    component.set_firmware_version(&firmware);
+    component.set_connector_board_version(&connector);
+    decode(RES_GET_FAULTS, {0, 0, 0x01, 0, 0, 0x02, 0, 0, 0, 0, 0, 0x01, 0, 0, 0x80, 0, 0x01});
+    CHECK(last.state == "A1, A0");
+    CHECK(second.state == "E2, EA1");
+    CHECK(third.state == "A9");
+    decode(RES_GET_FAULTS, {0, 0, 0, 0, 0, 0, 0, 0, 0}); // Short reply without EA and high A.
+    CHECK(last.state == "None" && second.state == "None" && third.state == "None");
+    decode(RES_GET_FIRMWARE_VERSION, {3, 10, 5, 'C', 'A', '1', '6', '0', ' ', ' ', ' ', ' ', ' '});
+    CHECK(firmware.state == "CA160 v3.10 b5");
+    decode(RES_GET_CONNECTOR_BOARD_VERSION, {1, 2, 'C', 'O', 'N', 'N', 0, 0, 0, 0, 0, 0, 0x21, 0});
+    CHECK(connector.state == "CONN v1.02");
+    // Real CA160 reply: the name field ends in a lone "v".
+    decode(RES_GET_CONNECTOR_BOARD_VERSION, {0, 6, 'C', 'B', 'C', ' ', ' ', ' ', ' ', ' ', ' ', 'v', 0, 0});
+    CHECK(connector.state == "CBC v0.06");
+    decode(RES_GET_FIRMWARE_VERSION, {1, 40, 32, 'C', 'A', '1', '6', '0', ' ', ' ', ' ', ' ', ' '});
+    CHECK(firmware.state == "CA160 v1.40 b32");
+
+    comfoair::ComfoAirActionButton self_test, settings_reset;
+    component.set_self_test(&self_test);
+    component.set_settings_reset(&settings_reset);
+    self_test.press();
+    CHECK(uart.output == expected_frame(CMD_RESET_AND_SELF_TEST, {0, 0, 1, 0}));
+    uart.output.clear();
+    settings_reset.press();
+    CHECK(uart.output == expected_frame(CMD_RESET_AND_SELF_TEST, {0, 1, 0, 0}));
+    uart.output.clear();
+
+    comfoair::ComfoAirSettingNumber comfort;
+    comfort.traits.set_min_value(12);
+    comfort.traits.set_max_value(28);
+    comfort.traits.set_step(0.5);
+    component.set_comfort_temperature_number(&comfort);
+    decode(RES_GET_TEMPERATURES, {84, 48, 82, 84, 55, 0x0F, 0, 0, 0});
+    CHECK(comfort.state == 22);
+    comfort.make_call().set_value(22.5).perform();
+    CHECK(uart.output == expected_frame(CMD_SET_COMFORT_TEMPERATURE, {85}));
+  }
+
+  {
+    // Efficiency: exhaust and supply side, unknown while bypass or frost
+    // protection distort it or indoor and outdoor are too close.
+    TestUART uart;
+    TestComfoAir component;
+    component.set_uart_parent(&uart);
+    auto decode = make_decoder(component);
+    sensor::Sensor exhaust_side, supply_side;
+    component.set_heat_recovery_efficiency(&exhaust_side);
+    component.set_supply_air_efficiency(&supply_side);
+    component.update_counter_ = 1;
+    component.update(); // The efficiency needs the bypass state.
+    CHECK(uart.output == std::vector<uint8_t>({7, 0xF0, 0, CMD_GET_VALVE_STATUS, 0, 0xBA, 7, 0x0F}));
+    // Outside 4, supply 21, return 22, exhaust 7.5 degrees.
+    const std::initializer_list<uint8_t> winter = {84, 48, 82, 84, 55, 0x0F, 0, 0, 0};
+    decode(RES_GET_TEMPERATURES, winter);
+    CHECK(std::isnan(exhaust_side.state) && std::isnan(supply_side.state)); // Bypass and frost unknown.
+    decode(RES_GET_VALVE_STATUS, {0, 2, 0, 0});
+    decode(RES_GET_PREHEATING_STATUS, {0, 0, 2, 0, 0, 2});
+    decode(RES_GET_TEMPERATURES, winter);
+    CHECK(std::fabs(exhaust_side.state - 80.5556f) < 0.01f);
+    CHECK(std::fabs(supply_side.state - 94.4444f) < 0.01f);
+    decode(RES_GET_VALVE_STATUS, {100, 2, 0, 0});
+    decode(RES_GET_TEMPERATURES, winter);
+    CHECK(std::isnan(exhaust_side.state) && std::isnan(supply_side.state));
+    decode(RES_GET_VALVE_STATUS, {0, 2, 0, 0});
+    decode(RES_GET_PREHEATING_STATUS, {0, 1, 2, 0, 0, 2});
+    decode(RES_GET_TEMPERATURES, winter);
+    CHECK(std::isnan(exhaust_side.state));
+    decode(RES_GET_PREHEATING_STATUS, {0, 0, 2, 0, 0, 2});
+    decode(RES_GET_TEMPERATURES, {84, 76, 82, 84, 80, 0x0F, 0, 0, 0}); // Outside 18: 4 K is too close.
+    CHECK(std::isnan(exhaust_side.state));
+    component.set_efficiency_min_temperature_difference(3.0f);
+    decode(RES_GET_TEMPERATURES, {84, 76, 82, 84, 80, 0x0F, 0, 0, 0});
+    CHECK(std::fabs(exhaust_side.state - 50.0f) < 0.01f);
+    decode(RES_GET_TEMPERATURES, {84, 76, 82, 84, 80, 0x07, 0, 0, 0}); // No T4 sensor.
+    CHECK(std::isnan(exhaust_side.state) && !std::isnan(supply_side.state));
+  }
+}
+
 inline void run_protocol_tests()
 {
   using namespace esphome::comfoair;
@@ -843,6 +1460,7 @@ inline void run_protocol_tests()
   run_decoder_tests();
   run_proxy_tests();
   run_control_tests();
+  run_extension_tests();
   std::puts("ComfoAir protocol and decoder tests passed");
 }
 

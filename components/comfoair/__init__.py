@@ -9,6 +9,7 @@ from esphome.components import (
     number,
     select,
     sensor,
+    switch,
     text_sensor,
     uart,
 )
@@ -52,16 +53,32 @@ ComfoAirNumber = comfoair_ns.class_("ComfoAirNumber", number.Number)
 ComfoAirSyncButton = comfoair_ns.class_("ComfoAirSyncButton", button.Button)
 ComfoAirFilterResetButton = comfoair_ns.class_("ComfoAirFilterResetButton", button.Button)
 ComfoAirErrorResetButton = comfoair_ns.class_("ComfoAirErrorResetButton", button.Button)
+ComfoAirSettingNumber = comfoair_ns.class_("ComfoAirSettingNumber", number.Number)
+ComfoAirOptionSwitch = comfoair_ns.class_("ComfoAirOptionSwitch", switch.Switch)
+ComfoAirSettingSelect = comfoair_ns.class_("ComfoAirSettingSelect", select.Select)
+ComfoAirActionButton = comfoair_ns.class_("ComfoAirActionButton", button.Button)
 # pylint: enable=invalid-name
 
 DEPENDENCIES = ["uart"]
-AUTO_LOAD = ["sensor", "climate", "binary_sensor", "text_sensor", "select", "number", "button"]
+AUTO_LOAD = [
+    "sensor",
+    "climate",
+    "binary_sensor",
+    "text_sensor",
+    "select",
+    "number",
+    "button",
+    "switch",
+]
 CONF_HUB_ID = "comfoair"
 CONF_PROXY_UART_ID = "proxy_uart"
 CONF_CONNECTED = "connected"
 CONF_RESPONSE_AGE = "response_age"
 CONF_COMMUNICATION_TIMEOUT = "communication_timeout"
 CONF_CLIMATE_TEMPERATURE_SOURCE = "climate_temperature_source"
+CONF_EFFICIENCY_MIN_TEMPERATURE_DIFFERENCE = "efficiency_min_temperature_difference"
+CONF_CLIMATE_ABSENT_FAN_MODE = "climate_absent_fan_mode"
+CONF_CLIMATE_OFF_MODE = "climate_off_mode"
 
 UNIT_WEEK = "w"
 
@@ -169,6 +186,64 @@ CONF_SUPPLY_AIR_LEVEL_HIGH = "supply_air_level_high"
 
 CONF_SYNC_FAN_LEVELS = "sync_fan_levels"
 
+# Unit information and fault history.
+CONF_BOOTLOADER_VERSION = "bootloader_version"
+CONF_FIRMWARE_VERSION = "firmware_version"
+CONF_CONNECTOR_BOARD_VERSION = "connector_board_version"
+CONF_CC_EASE_VERSION = "cc_ease_version"
+CONF_LAST_ERROR = "last_error"
+CONF_SECOND_LAST_ERROR = "second_last_error"
+CONF_THIRD_LAST_ERROR = "third_last_error"
+
+# Heat recovery efficiency, calculated from the temperatures.
+CONF_HEAT_RECOVERY_EFFICIENCY = "heat_recovery_efficiency"
+CONF_SUPPLY_AIR_EFFICIENCY = "supply_air_efficiency"
+
+# Switching inputs (0x03).
+CONF_L1_SWITCH_INPUT = "l1_switch_input"
+CONF_L2_SWITCH_INPUT = "l2_switch_input"
+CONF_BATHROOM_SWITCH_INPUT = "bathroom_switch_input"
+CONF_KITCHEN_HOOD_SWITCH_INPUT = "kitchen_hood_switch_input"
+CONF_EXTERNAL_FILTER_INPUT = "external_filter_input"
+CONF_HEAT_RECOVERY_INPUT = "heat_recovery_input"
+CONF_BATHROOM_SWITCH_2_INPUT = "bathroom_switch_2_input"
+
+# Writable time delays (0xCB) and comfort temperature (0xD3).
+CONF_BATHROOM_SWITCH_ON_DELAY = "bathroom_switch_on_delay"
+CONF_BATHROOM_SWITCH_OFF_DELAY = "bathroom_switch_off_delay"
+CONF_L1_SWITCH_OFF_DELAY = "l1_switch_off_delay"
+CONF_BOOST_VENTILATION_TIME = "boost_ventilation_time"
+CONF_FILTER_WARNING_INTERVAL = "filter_warning_interval"
+CONF_RF_HIGH_TIME_SHORT = "rf_high_time_short"
+CONF_RF_HIGH_TIME_LONG = "rf_high_time_long"
+CONF_EXTRACTOR_HOOD_SWITCH_OFF_DELAY = "extractor_hood_switch_off_delay"
+CONF_COMFORT_TEMPERATURE_NUMBER = "comfort_temperature_number"
+
+# Writable installer options (0xD7).
+CONF_PREHEATING_INSTALLED = "preheating_installed"
+CONF_BYPASS_INSTALLED = "bypass_installed"
+CONF_FIREPLACE_INSTALLED = "fireplace_installed"
+CONF_KITCHEN_HOOD_INSTALLED = "kitchen_hood_installed"
+CONF_POSTHEATING_INSTALLED = "postheating_installed"
+CONF_POSTHEATING_PWM_MODE = "postheating_pwm_mode"
+CONF_TYPE_SELECT = "type_select"
+CONF_ENTHALPY_SELECT = "enthalpy_select"
+CONF_EWT_SELECT = "ewt_select"
+CONF_PRIORITY_SELECT = "priority_select"
+
+# Command 0xDB.
+CONF_SELF_TEST = "self_test"
+CONF_SETTINGS_RESET = "settings_reset"
+
+# Options of the selects; the C++ labels must match.
+SELECT_OPTIONS = {
+    "size_select": ["Large", "Small"],
+    "type_select": ["Left", "Right"],
+    "enthalpy_select": ["Absent", "Present", "Present without sensor"],
+    "ewt_select": ["Absent", "Regulated", "Unregulated"],
+    "priority_select": ["Analog inputs", "Weekly program"],
+}
+
 helper_comfoair = {
     "sensor": [
         CONF_RESPONSE_AGE,
@@ -210,6 +285,8 @@ helper_comfoair = {
         CONF_RF_HIGH_TIME_SHORT_MINUTES,
         CONF_RF_HIGH_TIME_LONG_MINUTES,
         CONF_EXTRACTOR_HOOD_SWITCH_OFF_DELAY_MINUTES,
+        CONF_HEAT_RECOVERY_EFFICIENCY,
+        CONF_SUPPLY_AIR_EFFICIENCY,
     ],
     "binary_sensor": [
         CONF_CONNECTED,
@@ -247,6 +324,13 @@ helper_comfoair = {
         CONF_P95_ACTIVE,
         CONF_P96_ACTIVE,
         CONF_P97_ACTIVE,
+        CONF_L1_SWITCH_INPUT,
+        CONF_L2_SWITCH_INPUT,
+        CONF_BATHROOM_SWITCH_INPUT,
+        CONF_KITCHEN_HOOD_SWITCH_INPUT,
+        CONF_EXTERNAL_FILTER_INPUT,
+        CONF_HEAT_RECOVERY_INPUT,
+        CONF_BATHROOM_SWITCH_2_INPUT,
     ],
     "text_sensor": [
         CONF_TYPE,
@@ -255,9 +339,28 @@ helper_comfoair = {
         CONF_ERROR_STATUS,
         CONF_FROST_PROTECTION_LEVEL,
         CONF_PREHEATING_VALVE,
+        CONF_BOOTLOADER_VERSION,
+        CONF_FIRMWARE_VERSION,
+        CONF_CONNECTOR_BOARD_VERSION,
+        CONF_CC_EASE_VERSION,
+        CONF_LAST_ERROR,
+        CONF_SECOND_LAST_ERROR,
+        CONF_THIRD_LAST_ERROR,
     ],
     "select": [
         CONF_SIZE_SELECT,
+        CONF_TYPE_SELECT,
+        CONF_ENTHALPY_SELECT,
+        CONF_EWT_SELECT,
+        CONF_PRIORITY_SELECT,
+    ],
+    "switch": [
+        CONF_PREHEATING_INSTALLED,
+        CONF_BYPASS_INSTALLED,
+        CONF_FIREPLACE_INSTALLED,
+        CONF_KITCHEN_HOOD_INSTALLED,
+        CONF_POSTHEATING_INSTALLED,
+        CONF_POSTHEATING_PWM_MODE,
     ],
     "number": [
         CONF_RETURN_AIR_LEVEL_ABSENT,
@@ -268,11 +371,22 @@ helper_comfoair = {
         CONF_SUPPLY_AIR_LEVEL_LOW,
         CONF_SUPPLY_AIR_LEVEL_MEDIUM,
         CONF_SUPPLY_AIR_LEVEL_HIGH,
+        CONF_BATHROOM_SWITCH_ON_DELAY,
+        CONF_BATHROOM_SWITCH_OFF_DELAY,
+        CONF_L1_SWITCH_OFF_DELAY,
+        CONF_BOOST_VENTILATION_TIME,
+        CONF_FILTER_WARNING_INTERVAL,
+        CONF_RF_HIGH_TIME_SHORT,
+        CONF_RF_HIGH_TIME_LONG,
+        CONF_EXTRACTOR_HOOD_SWITCH_OFF_DELAY,
+        CONF_COMFORT_TEMPERATURE_NUMBER,
     ],
     "button": [
         CONF_SYNC_FAN_LEVELS,
         CONF_FILTER_RESET,
         CONF_ERROR_RESET,
+        CONF_SELF_TEST,
+        CONF_SETTINGS_RESET,
     ],
 }
 
@@ -336,8 +450,19 @@ def _validate_fan_limits(config):
     return config
 
 
-def _fan_level_schema():
+# Device limits per fan level (P30..P37 in the installer manual). Absent also
+# accepts 0, which stops that fan; the unit rejects 1..14.
+FAN_LEVEL_LIMITS = {
+    "absent": (0, 97),
+    "low": (16, 98),
+    "medium": (17, 99),
+    "high": (18, 100),
+}
+
+
+def _fan_level_schema(level):
     """Device readings initialize fan levels; YAML must not override calibration."""
+    low, high = FAN_LEVEL_LIMITS[level]
     return cv.All(
         number.number_schema(
             ComfoAirNumber,
@@ -346,14 +471,78 @@ def _fan_level_schema():
             entity_category=ENTITY_CATEGORY_CONFIG,
         ).extend(
             {
-                cv.Optional(CONF_MIN_VALUE, default=15): cv.int_range(min=15, max=95),
-                cv.Optional(CONF_MAX_VALUE, default=95): cv.int_range(min=15, max=95),
+                cv.Optional(CONF_MIN_VALUE, default=low): cv.int_range(min=low, max=high),
+                cv.Optional(CONF_MAX_VALUE, default=high): cv.int_range(min=low, max=high),
                 cv.Optional(CONF_STEP, default=1): cv.int_range(min=1, max=80),
                 cv.Optional(CONF_DISABLED_BY_DEFAULT, default=True): cv.boolean,
             }
         ),
         _validate_fan_limits,
     )
+
+
+def _setting_number_schema(low, high, *, unit, icon, step=1, **kwargs):
+    """A writable unit setting; the unit's reply sets its value, YAML only the UI limits."""
+    if isinstance(step, int):
+        step_validator = cv.int_range(min=1, max=high - low)
+    else:
+        # Half-degree settings accept multiples of the device step only.
+        step_validator = cv.one_of(0.5, 1, 1.5, 2, float=True)
+    return cv.All(
+        number.number_schema(
+            ComfoAirSettingNumber,
+            unit_of_measurement=unit,
+            icon=icon,
+            entity_category=ENTITY_CATEGORY_CONFIG,
+            **kwargs,
+        ).extend(
+            {
+                cv.Optional(CONF_MIN_VALUE, default=low): cv.float_range(min=low, max=high),
+                cv.Optional(CONF_MAX_VALUE, default=high): cv.float_range(min=low, max=high),
+                cv.Optional(CONF_STEP, default=step): step_validator,
+                cv.Optional(CONF_DISABLED_BY_DEFAULT, default=True): cv.boolean,
+            }
+        ),
+        _validate_fan_limits,
+    )
+
+
+def _minutes_number_schema(low, high, icon="mdi:timer-cog-outline"):
+    return _setting_number_schema(low, high, unit=UNIT_MINUTE, icon=icon)
+
+
+def _option_switch_schema():
+    """Installer options; a wrong value can disable parts of the unit."""
+    return switch.switch_schema(
+        ComfoAirOptionSwitch,
+        icon=ICON_COG,
+        entity_category=ENTITY_CATEGORY_CONFIG,
+        default_restore_mode="DISABLED",
+    ).extend({cv.Optional(CONF_DISABLED_BY_DEFAULT, default=True): cv.boolean})
+
+
+def _setting_select_schema():
+    return select.select_schema(
+        ComfoAirSettingSelect,
+        icon=ICON_COG,
+        entity_category=ENTITY_CATEGORY_CONFIG,
+    ).extend({cv.Optional(CONF_DISABLED_BY_DEFAULT, default=True): cv.boolean})
+
+
+def _diagnostic_text_schema(icon=ICON_INFORMATION):
+    return text_sensor.text_sensor_schema(icon=icon, entity_category=ENTITY_CATEGORY_DIAGNOSTIC)
+
+
+def _efficiency_schema():
+    return _measurement_schema(
+        unit_of_measurement=UNIT_PERCENT,
+        accuracy_decimals=1,
+        icon="mdi:heat-wave",
+    )
+
+
+def _input_schema():
+    return binary_sensor.binary_sensor_schema(icon="mdi:electric-switch")
 
 
 comfoair_sensors_schemas = cv.Schema(
@@ -545,14 +734,14 @@ comfoair_sensors_schemas = cv.Schema(
         cv.Optional(CONF_P95_ACTIVE): _parameter_active_schema(),
         cv.Optional(CONF_P96_ACTIVE): _parameter_active_schema(),
         cv.Optional(CONF_P97_ACTIVE): _parameter_active_schema(),
-        cv.Optional(CONF_RETURN_AIR_LEVEL_ABSENT): _fan_level_schema(),
-        cv.Optional(CONF_RETURN_AIR_LEVEL_LOW): _fan_level_schema(),
-        cv.Optional(CONF_RETURN_AIR_LEVEL_MEDIUM): _fan_level_schema(),
-        cv.Optional(CONF_RETURN_AIR_LEVEL_HIGH): _fan_level_schema(),
-        cv.Optional(CONF_SUPPLY_AIR_LEVEL_ABSENT): _fan_level_schema(),
-        cv.Optional(CONF_SUPPLY_AIR_LEVEL_LOW): _fan_level_schema(),
-        cv.Optional(CONF_SUPPLY_AIR_LEVEL_MEDIUM): _fan_level_schema(),
-        cv.Optional(CONF_SUPPLY_AIR_LEVEL_HIGH): _fan_level_schema(),
+        cv.Optional(CONF_RETURN_AIR_LEVEL_ABSENT): _fan_level_schema("absent"),
+        cv.Optional(CONF_RETURN_AIR_LEVEL_LOW): _fan_level_schema("low"),
+        cv.Optional(CONF_RETURN_AIR_LEVEL_MEDIUM): _fan_level_schema("medium"),
+        cv.Optional(CONF_RETURN_AIR_LEVEL_HIGH): _fan_level_schema("high"),
+        cv.Optional(CONF_SUPPLY_AIR_LEVEL_ABSENT): _fan_level_schema("absent"),
+        cv.Optional(CONF_SUPPLY_AIR_LEVEL_LOW): _fan_level_schema("low"),
+        cv.Optional(CONF_SUPPLY_AIR_LEVEL_MEDIUM): _fan_level_schema("medium"),
+        cv.Optional(CONF_SUPPLY_AIR_LEVEL_HIGH): _fan_level_schema("high"),
         cv.Optional(CONF_SYNC_FAN_LEVELS): button.button_schema(
             ComfoAirSyncButton,
             icon="mdi:sync",
@@ -568,6 +757,60 @@ comfoair_sensors_schemas = cv.Schema(
             icon="mdi:alert-circle-check",
             entity_category=ENTITY_CATEGORY_CONFIG,
         ),
+        cv.Optional(CONF_SELF_TEST): button.button_schema(
+            ComfoAirActionButton,
+            icon="mdi:clipboard-check-outline",
+            entity_category=ENTITY_CATEGORY_CONFIG,
+        ).extend({cv.Optional(CONF_DISABLED_BY_DEFAULT, default=True): cv.boolean}),
+        cv.Optional(CONF_SETTINGS_RESET): button.button_schema(
+            ComfoAirActionButton,
+            icon="mdi:restore-alert",
+            entity_category=ENTITY_CATEGORY_CONFIG,
+        ).extend({cv.Optional(CONF_DISABLED_BY_DEFAULT, default=True): cv.boolean}),
+        cv.Optional(CONF_BOOTLOADER_VERSION): _diagnostic_text_schema(),
+        cv.Optional(CONF_FIRMWARE_VERSION): _diagnostic_text_schema(),
+        cv.Optional(CONF_CONNECTOR_BOARD_VERSION): _diagnostic_text_schema(),
+        cv.Optional(CONF_CC_EASE_VERSION): _diagnostic_text_schema(),
+        cv.Optional(CONF_LAST_ERROR): _diagnostic_text_schema(ICON_ALERT),
+        cv.Optional(CONF_SECOND_LAST_ERROR): _diagnostic_text_schema(ICON_ALERT),
+        cv.Optional(CONF_THIRD_LAST_ERROR): _diagnostic_text_schema(ICON_ALERT),
+        cv.Optional(CONF_HEAT_RECOVERY_EFFICIENCY): _efficiency_schema(),
+        cv.Optional(CONF_SUPPLY_AIR_EFFICIENCY): _efficiency_schema(),
+        cv.Optional(CONF_L1_SWITCH_INPUT): _input_schema(),
+        cv.Optional(CONF_L2_SWITCH_INPUT): _input_schema(),
+        cv.Optional(CONF_BATHROOM_SWITCH_INPUT): _input_schema(),
+        cv.Optional(CONF_KITCHEN_HOOD_SWITCH_INPUT): _input_schema(),
+        cv.Optional(CONF_EXTERNAL_FILTER_INPUT): _input_schema(),
+        cv.Optional(CONF_HEAT_RECOVERY_INPUT): _input_schema(),
+        cv.Optional(CONF_BATHROOM_SWITCH_2_INPUT): _input_schema(),
+        cv.Optional(CONF_BATHROOM_SWITCH_ON_DELAY): _minutes_number_schema(0, 15),
+        cv.Optional(CONF_BATHROOM_SWITCH_OFF_DELAY): _minutes_number_schema(0, 120),
+        cv.Optional(CONF_L1_SWITCH_OFF_DELAY): _minutes_number_schema(0, 120),
+        cv.Optional(CONF_BOOST_VENTILATION_TIME): _minutes_number_schema(0, 120),
+        cv.Optional(CONF_FILTER_WARNING_INTERVAL): _setting_number_schema(
+            10, 26, unit=UNIT_WEEK, icon=ICON_AIR_FILTER
+        ),
+        cv.Optional(CONF_RF_HIGH_TIME_SHORT): _minutes_number_schema(1, 20),
+        cv.Optional(CONF_RF_HIGH_TIME_LONG): _minutes_number_schema(1, 120),
+        cv.Optional(CONF_EXTRACTOR_HOOD_SWITCH_OFF_DELAY): _minutes_number_schema(0, 120),
+        cv.Optional(CONF_COMFORT_TEMPERATURE_NUMBER): _setting_number_schema(
+            12,
+            28,
+            unit=UNIT_CELSIUS,
+            icon="mdi:thermometer",
+            step=0.5,
+            device_class=DEVICE_CLASS_TEMPERATURE,
+        ),
+        cv.Optional(CONF_PREHEATING_INSTALLED): _option_switch_schema(),
+        cv.Optional(CONF_BYPASS_INSTALLED): _option_switch_schema(),
+        cv.Optional(CONF_FIREPLACE_INSTALLED): _option_switch_schema(),
+        cv.Optional(CONF_KITCHEN_HOOD_INSTALLED): _option_switch_schema(),
+        cv.Optional(CONF_POSTHEATING_INSTALLED): _option_switch_schema(),
+        cv.Optional(CONF_POSTHEATING_PWM_MODE): _option_switch_schema(),
+        cv.Optional(CONF_TYPE_SELECT): _setting_select_schema(),
+        cv.Optional(CONF_ENTHALPY_SELECT): _setting_select_schema(),
+        cv.Optional(CONF_EWT_SELECT): _setting_select_schema(),
+        cv.Optional(CONF_PRIORITY_SELECT): _setting_select_schema(),
     }
 )
 
@@ -582,6 +825,11 @@ CONFIG_SCHEMA = (
             cv.Optional(
                 CONF_COMMUNICATION_TIMEOUT, default="90s"
             ): cv.positive_time_period_milliseconds,
+            cv.Optional(CONF_EFFICIENCY_MIN_TEMPERATURE_DIFFERENCE, default=5.0): cv.float_range(
+                min=1.0, max=30.0
+            ),
+            cv.Optional(CONF_CLIMATE_ABSENT_FAN_MODE): cv.All(cv.string_strict, cv.Length(min=1)),
+            cv.Optional(CONF_CLIMATE_OFF_MODE, default=False): cv.boolean,
         }
     )
     .extend(uart.UART_DEVICE_SCHEMA)
@@ -626,6 +874,14 @@ async def to_code(config):
     await climate.register_climate(var, config)
     cg.add(var.set_climate_use_supply_air(config[CONF_CLIMATE_TEMPERATURE_SOURCE] == "supply_air"))
     cg.add(var.set_communication_timeout(config[CONF_COMMUNICATION_TIMEOUT].total_milliseconds))
+    cg.add(
+        var.set_efficiency_min_temperature_difference(
+            config[CONF_EFFICIENCY_MIN_TEMPERATURE_DIFFERENCE]
+        )
+    )
+    if CONF_CLIMATE_ABSENT_FAN_MODE in config:
+        cg.add(var.set_absent_fan_mode_name(config[CONF_CLIMATE_ABSENT_FAN_MODE]))
+    cg.add(var.set_climate_off_mode(config[CONF_CLIMATE_OFF_MODE]))
     paren = await cg.get_variable(config[CONF_UART_ID])
     cg.add(var.set_uart_component(paren))
     if CONF_PROXY_UART_ID in config:
@@ -643,7 +899,9 @@ async def to_code(config):
             elif k == "text_sensor":
                 sens = await text_sensor.new_text_sensor(config[v])
             elif k == "select":
-                sens = await select.new_select(config[v], options=["Large", "Small"])
+                sens = await select.new_select(config[v], options=SELECT_OPTIONS[v])
+            elif k == "switch":
+                sens = await switch.new_switch(config[v])
             elif k == "number":
                 sens = await number.new_number(
                     config[v],

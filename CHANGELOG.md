@@ -9,6 +9,68 @@ component changes; ESPHome itself has a separate version.
 
 - Optional `climate_temperature_source` to display supply-air temperature (T2)
   on the climate entity. Return-air temperature (T3) remains the default (#108).
+- Optional `climate_absent_fan_mode` to show Absent as a named custom fan mode
+  instead of Quiet, and `climate_off_mode` for a climate mode Off that sets both
+  absent percentages to 0 % and restores them when the fans should run again.
+- ComfoSense panel settings as entities (see `doc/comfosense.md`):
+  - Writable time delays (command 0xCB): bathroom switch on/off delay, L1
+    switch-off delay, boost ventilation time, filter warning interval, RF high
+    times and kitchen hood switch-off delay, limited to the installer ranges.
+  - `comfort_temperature_number`, a number entity for the comfort temperature.
+  - Writable installer options (command 0xD7): preheating, bypass, fireplace,
+    kitchen hood, post-heating and its PWM mode as switches; unit type,
+    enthalpy exchanger and EWT as selects. They are disabled by default and
+    never restored by the ESP.
+  - `priority_select` (P58, command 0x9F): analog inputs or weekly program.
+  - Fault history (`last_error`, `second_last_error`, `third_last_error`, P71..P73).
+  - Version text sensors: bootloader, firmware, connector board and CC-Ease.
+  - `self_test` and `settings_reset` buttons (command 0xDB, P76 and P75).
+  - Switching input binary sensors (command 0x03): step switches L1/L2,
+    bathroom switches, kitchen hood switch, external filter, heat recovery.
+- `heat_recovery_efficiency` (exhaust side) and `supply_air_efficiency`
+  sensors. They are unknown while the bypass is open, frost protection runs,
+  or indoor and outdoor differ by less than
+  `efficiency_min_temperature_difference` (default 5 K).
+- Version text sensors collapse the padding of the name field and drop the
+  lone "v" the connector board sends ("CBC v0.06").
+- Public methods `set_fan_level()`, `set_time_delay()`, `start_self_test()` and
+  `reset_settings()` for lambdas.
+
+### Changed
+
+- Fan level numbers accept the installer range of each level: absent 0 or
+  15..97, low 16..98, medium 17..99, high 18..100 (previously 15..95 for all).
+  Each level must stay above the level below it. Default UI limits follow.
+  Rejected changes now return the number to the device value.
+
+### Fixed
+
+Commands got lost when a ComfoSense shared the line without `proxy_uart`
+(measured on a ComfoAir 160: up to 13 s per change, sometimes not taken at
+all; now about 2 s, with no lost frame in a full test run):
+
+- The ESP sends only in the pause after a reply to the panel, which polls the
+  unit every 200 ms, one frame per pause. Before, the ESP's 2 second cycle met
+  the panel's cycle at the same point each time, so a command that collided
+  collided again on every resend. A panel silent for a second counts as absent.
+- Control commands wait 500 ms after a control command and for the reply to a
+  running poll.
+- A level command waits until the unit reports the new fan levels: the unit
+  dropped new fan levels when a level command followed them, for example when
+  switching the climate entity Off.
+- A level and fan levels are checked against the unit's next reply, not before
+  1.5 seconds, and sent again at most three times. A resend that waited in the
+  queue keeps its retry count.
+- While a write waits for its check, the level is asked for at each update,
+  also after an unanswered reply or one that came too early to be checked.
+
+### Diagnostics
+
+- Verbose logs show each frame sent with its data and each frame received;
+  debug logs show polls the unit did not answer.
+- Replies the component does not decode (often ones the ComfoSense asked for)
+  are logged with their data when it changes.
+- A reply with the wrong length is logged with its raw frame.
 
 ## [1.1.0]
 

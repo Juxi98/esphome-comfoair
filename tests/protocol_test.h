@@ -803,6 +803,22 @@ inline void run_extension_tests()
   }
 
   {
+    // RS232 mode: only the documented modes are sent; reply 0x9C is
+    // remembered but stays undecoded.
+    TestUART uart;
+    TestComfoAir component;
+    component.set_uart_parent(&uart);
+    CHECK(component.rs232_mode() == -1);
+    CHECK(!component.set_rs232_mode(2));
+    CHECK(uart.output.empty());
+    CHECK(component.set_rs232_mode(3));
+    CHECK(uart.output == expected_frame(CMD_SET_RS232_MODE, {3}));
+    std::vector<uint8_t> reply{0, RES_SET_RS232_MODE, 1, 3};
+    CHECK(!component.parseRxMessage_(reply.data()));
+    CHECK(component.rs232_mode() == 3);
+  }
+
+  {
     // Fan levels: absent may be 0, each level has its own range, and every
     // level stays above the one below (like the ComfoSense).
     TestUART uart;

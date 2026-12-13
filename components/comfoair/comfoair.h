@@ -664,6 +664,22 @@ public:
   void set_size_select(ComfoAirSizeSelect *size_select);
 
   void set_level(int level) { set_level_(level); }
+  // Set the unit's RS232 mode (command 0x9B): 0 = end, 1 = PC only,
+  // 3 = PC master, 4 = PC log mode. For tests beside a wall panel.
+  bool set_rs232_mode(uint8_t mode)
+  {
+    if (mode != 0 && mode != 1 && mode != 3 && mode != 4)
+    {
+      ESP_LOGW(TAG, "Ignoring invalid RS232 mode %u", mode);
+      return false;
+    }
+    ESP_LOGI(TAG, "Setting RS232 mode to %u", mode);
+    uint8_t command[1] = {mode};
+    return send_control_command_(CMD_SET_RS232_MODE, command, sizeof(command));
+  }
+  // RS232 mode from the unit's last reply 0x9C (-1: none seen): 0 = without
+  // connection, 1 = PC only, 2 = CC Ease only, 3 = PC master, 4 = PC log mode.
+  int rs232_mode() const { return this->rs232_mode_; }
   void set_comfort_temperature(float temperature) { set_comfort_temperature_(temperature); }
   void set_communication_timeout(uint32_t timeout) { this->communication_timeout_ = timeout; }
   void set_climate_use_supply_air(bool value) { this->climate_use_supply_air_ = value; }
@@ -1598,6 +1614,15 @@ protected:
     case RES_GET_ANALOG_VALUES:
       minimum_length = CMD_SET_ANALOG_VALUES_LENGTH;
       break;
+    case RES_SET_RS232_MODE:
+      // Also sent to a wall panel that polls 0x33; log only changes.
+      if (message_au8[0] == 0 && msg_length_u8 >= 1 && msg_data[0] != this->rs232_mode_)
+      {
+        ESP_LOGI(TAG, "Unit reports RS232 mode %u", msg_data[0]);
+        this->rs232_mode_ = msg_data[0];
+      }
+      this->log_undecoded_reply_(msg_command_u8, msg_data, msg_length_u8);
+      return false;
     default:
       this->log_undecoded_reply_(msg_command_u8, msg_data, msg_length_u8);
       return false;
@@ -2987,6 +3012,8 @@ protected:
   // Last unit reply to a wall panel without a proxy, and whether the ESP
   // already sent in the pause after it.
   uint32_t panel_reply_at_{0};
+  // RS232 mode from the last reply 0x9C (-1: none seen).
+  int rs232_mode_{-1};
   bool panel_pause_used_{false};
   bool update_deferred_{false};
   QueuedCommand queued_commands_[MAX_QUEUED_COMMANDS]{};

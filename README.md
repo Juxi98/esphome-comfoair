@@ -274,8 +274,9 @@ The climate fan mode **Quiet** selects **Absent**. Fans can still run at their
 configured absent percentages. The climate mode is always **Fan only**, because
 the unit never stops ventilating. Versions up to 1.0.0 showed Absent as fan mode
 **Off** and climate mode **Off**; fan mode Off is still accepted as Absent.
-`climate_absent_fan_mode` gives Absent its own name, and `climate_off_mode`
-adds a climate mode Off that stops the fans; see [controls](doc/controls.md).
+`climate_absent_fan_mode` gives Absent its own name, `climate_off_mode`
+adds a climate mode Off that stops the fans, and `climate_auto_fan_mode: false`
+leaves out fan mode Auto; see [controls](doc/controls.md).
 
 Installer-size and fan-tuning controls are opt-in. Read
 [controls and communication health](doc/controls.md) before enabling them.

@@ -79,6 +79,7 @@ CONF_CLIMATE_TEMPERATURE_SOURCE = "climate_temperature_source"
 CONF_EFFICIENCY_MIN_TEMPERATURE_DIFFERENCE = "efficiency_min_temperature_difference"
 CONF_CLIMATE_ABSENT_FAN_MODE = "climate_absent_fan_mode"
 CONF_CLIMATE_OFF_MODE = "climate_off_mode"
+CONF_CLIMATE_AUTO_FAN_MODE = "climate_auto_fan_mode"
 
 UNIT_WEEK = "w"
 
@@ -830,6 +831,7 @@ CONFIG_SCHEMA = (
             ),
             cv.Optional(CONF_CLIMATE_ABSENT_FAN_MODE): cv.All(cv.string_strict, cv.Length(min=1)),
             cv.Optional(CONF_CLIMATE_OFF_MODE, default=False): cv.boolean,
+            cv.Optional(CONF_CLIMATE_AUTO_FAN_MODE, default=True): cv.boolean,
         }
     )
     .extend(uart.UART_DEVICE_SCHEMA)
@@ -882,6 +884,7 @@ async def to_code(config):
     if CONF_CLIMATE_ABSENT_FAN_MODE in config:
         cg.add(var.set_absent_fan_mode_name(config[CONF_CLIMATE_ABSENT_FAN_MODE]))
     cg.add(var.set_climate_off_mode(config[CONF_CLIMATE_OFF_MODE]))
+    cg.add(var.set_climate_auto_fan_mode(config[CONF_CLIMATE_AUTO_FAN_MODE]))
     paren = await cg.get_variable(config[CONF_UART_ID])
     cg.add(var.set_uart_component(paren))
     if CONF_PROXY_UART_ID in config:

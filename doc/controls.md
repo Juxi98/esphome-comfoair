@@ -26,7 +26,13 @@ Two options under `comfoair` change this:
 comfoair:
   climate_absent_fan_mode: "Abwesend" # Absent as a fan mode with this name, instead of Quiet
   climate_off_mode: true # also offer climate mode Off
+  climate_auto_fan_mode: false # leave out fan mode Auto (default: offered)
 ```
+
+Fan mode **Auto** sends level 0. A ComfoAir 160 without sensors at its analog
+inputs (firmware 1.40) answers with Absent: it reports level 1 and shows "A" in
+its display data. The AUTO/MAN key of a ComfoSense works inside the panel and
+does not reach the unit. Leave Auto out on such a unit.
 
 With `climate_off_mode`, mode **Off** writes 0 % to both absent percentages and
 selects Absent, so both fans stop. Off is reported while the unit is at Absent

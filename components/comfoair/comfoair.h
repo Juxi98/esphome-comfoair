@@ -269,26 +269,17 @@ public:
     traits.set_visual_min_temperature(COMFOAIR_MIN_SUPPORTED_TEMP);
     traits.set_visual_max_temperature(COMFOAIR_MAX_SUPPORTED_TEMP);
     traits.set_visual_temperature_step(COMFOAIR_SUPPORTED_TEMP_STEP);
-    if (this->absent_fan_mode_name_ != nullptr)
-    {
-      // Absent under its own name instead of Quiet (registered in set_absent_fan_mode_name).
-      traits.set_supported_fan_modes({
-          climate::CLIMATE_FAN_AUTO,
-          climate::CLIMATE_FAN_LOW,
-          climate::CLIMATE_FAN_MEDIUM,
-          climate::CLIMATE_FAN_HIGH,
-      });
-    }
-    else
-    {
-      traits.set_supported_fan_modes({
-          climate::CLIMATE_FAN_AUTO,
-          climate::CLIMATE_FAN_LOW,
-          climate::CLIMATE_FAN_MEDIUM,
-          climate::CLIMATE_FAN_HIGH,
-          climate::CLIMATE_FAN_QUIET,
-      });
-    }
+    traits.set_supported_fan_modes({
+        climate::CLIMATE_FAN_LOW,
+        climate::CLIMATE_FAN_MEDIUM,
+        climate::CLIMATE_FAN_HIGH,
+    });
+    // Units without sensors at the analog inputs run Absent after Auto.
+    if (this->climate_auto_fan_mode_)
+      traits.add_supported_fan_mode(climate::CLIMATE_FAN_AUTO);
+    // Absent under its own name instead of Quiet (registered in set_absent_fan_mode_name).
+    if (this->absent_fan_mode_name_ == nullptr)
+      traits.add_supported_fan_mode(climate::CLIMATE_FAN_QUIET);
     return traits;
   }
 
@@ -336,7 +327,7 @@ public:
         level = 0x01;
         break;
       case climate::CLIMATE_FAN_AUTO:
-        level = 0x00;
+        level = this->climate_auto_fan_mode_ ? 0x00 : -1;
         break;
       case climate::CLIMATE_FAN_ON:
       case climate::CLIMATE_FAN_MIDDLE:
@@ -691,6 +682,9 @@ public:
   }
   // Offer climate mode Off: it sets both absent levels to 0 % and selects Absent.
   void set_climate_off_mode(bool value) { this->climate_off_mode_ = value; }
+  // Offer fan mode Auto (level 0). Without sensors at the analog inputs a
+  // ComfoAir 160 runs Absent after it, so Auto can be left out.
+  void set_climate_auto_fan_mode(bool value) { this->climate_auto_fan_mode_ = value; }
   void set_connected(binary_sensor::BinarySensor *value) { this->connected = value; }
   void set_response_age(sensor::Sensor *value) { this->response_age = value; }
   void set_efficiency_min_temperature_difference(float value) { this->efficiency_min_delta_ = value; }
@@ -3079,6 +3073,7 @@ protected:
   bool climate_use_supply_air_{false};
   const char *absent_fan_mode_name_{nullptr};
   bool climate_off_mode_{false};
+  bool climate_auto_fan_mode_{true};
   // Last nonzero absent level per fan: exhaust, supply.
   uint8_t absent_restore_[2]{15, 15};
   bool has_valid_response_{false};

@@ -859,6 +859,21 @@ inline void run_extension_tests()
   }
 
   {
+    // Without Auto: the fan mode is not offered, and a request for it sends nothing.
+    TestUART uart;
+    TestComfoAir component;
+    component.set_uart_parent(&uart);
+    component.set_climate_auto_fan_mode(false);
+    component.setup();
+    const auto traits = component.get_traits();
+    CHECK(!traits.supports_fan_mode(climate::CLIMATE_FAN_AUTO));
+    CHECK(traits.supports_fan_mode(climate::CLIMATE_FAN_QUIET) && traits.supports_fan_mode(climate::CLIMATE_FAN_LOW));
+    uart.output.clear();
+    component.make_call().set_fan_mode(climate::CLIMATE_FAN_AUTO).perform();
+    CHECK(uart.output.empty());
+  }
+
+  {
     // Optional climate Off and a named Absent fan mode: Off stops both fans at
     // the absent level, any fan mode or Fan only brings the old values back.
     TestUART uart;

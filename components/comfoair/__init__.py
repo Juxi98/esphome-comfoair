@@ -15,6 +15,7 @@ from esphome.components import (
 )
 from esphome.const import (
     CONF_DISABLED_BY_DEFAULT,
+    CONF_FILTERS,
     CONF_ID,
     CONF_MAX_VALUE,
     CONF_MIN_VALUE,
@@ -407,6 +408,32 @@ def _measurement_schema(*, device_class=DEVICE_CLASS_EMPTY, accuracy_decimals=0,
     )
 
 
+# The unit reports temperatures in 0.5 °C steps; a 5-sample moving average
+# (one sample per poll) gives 0.1 °C steps and stops 22.0/22.5 flicker.
+# A filters: entry in the YAML replaces this default; filters: [] turns it off.
+DEFAULT_TEMPERATURE_FILTERS = [
+    {"sliding_window_moving_average": {"window_size": 5, "send_every": 1}}
+]
+
+
+def _smoothed_temperature_schema():
+    """T1-T4: temperature schema with a moving average unless filters are given."""
+
+    def default_filters(value):
+        if isinstance(value, dict) and CONF_FILTERS not in value:
+            value = {**value, CONF_FILTERS: DEFAULT_TEMPERATURE_FILTERS}
+        return value
+
+    return cv.All(
+        default_filters,
+        _measurement_schema(
+            device_class=DEVICE_CLASS_TEMPERATURE,
+            unit_of_measurement=UNIT_CELSIUS,
+            accuracy_decimals=1,
+        ),
+    )
+
+
 def _hours_counter_schema(**kwargs):
     """Operating-hour counters only increase, so HA keeps totals for them."""
     return sensor.sensor_schema(
@@ -594,26 +621,10 @@ comfoair_sensors_schemas = cv.Schema(
             icon=ICON_FAN,
         ),
         cv.Optional(CONF_VENTILATION_LEVEL): _measurement_schema(icon=ICON_FAN_SPEED),
-        cv.Optional(CONF_OUTSIDE_AIR_TEMPERATURE): _measurement_schema(
-            device_class=DEVICE_CLASS_TEMPERATURE,
-            unit_of_measurement=UNIT_CELSIUS,
-            accuracy_decimals=1,
-        ),
-        cv.Optional(CONF_SUPPLY_AIR_TEMPERATURE): _measurement_schema(
-            device_class=DEVICE_CLASS_TEMPERATURE,
-            unit_of_measurement=UNIT_CELSIUS,
-            accuracy_decimals=1,
-        ),
-        cv.Optional(CONF_RETURN_AIR_TEMPERATURE): _measurement_schema(
-            device_class=DEVICE_CLASS_TEMPERATURE,
-            unit_of_measurement=UNIT_CELSIUS,
-            accuracy_decimals=1,
-        ),
-        cv.Optional(CONF_EXHAUST_AIR_TEMPERATURE): _measurement_schema(
-            device_class=DEVICE_CLASS_TEMPERATURE,
-            unit_of_measurement=UNIT_CELSIUS,
-            accuracy_decimals=1,
-        ),
+        cv.Optional(CONF_OUTSIDE_AIR_TEMPERATURE): _smoothed_temperature_schema(),
+        cv.Optional(CONF_SUPPLY_AIR_TEMPERATURE): _smoothed_temperature_schema(),
+        cv.Optional(CONF_RETURN_AIR_TEMPERATURE): _smoothed_temperature_schema(),
+        cv.Optional(CONF_EXHAUST_AIR_TEMPERATURE): _smoothed_temperature_schema(),
         cv.Optional(CONF_ENTHALPY_TEMPERATURE): _measurement_schema(
             device_class=DEVICE_CLASS_TEMPERATURE,
             unit_of_measurement=UNIT_CELSIUS,
@@ -820,7 +831,7 @@ CONFIG_SCHEMA = (
     .extend(
         {
             cv.Optional(CONF_PROXY_UART_ID): cv.use_id(uart.UARTComponent),
-            cv.Optional(CONF_CLIMATE_TEMPERATURE_SOURCE, default="return_air"): cv.one_of(
+            cv.Optional(CONF_CLIMATE_TEMPERATURE_SOURCE, default="supply_air"): cv.one_of(
                 "return_air", "supply_air"
             ),
             cv.Optional(

@@ -92,9 +92,9 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_climate_temperature_source(self):
-        """Only return and supply air are accepted, with return air as the default."""
+        """Only return and supply air are accepted, with supply air as the default."""
         for entities, expected in (
-            ({}, "false"),
+            ({}, "true"),
             ({"climate_temperature_source": "return_air"}, "false"),
             ({"climate_temperature_source": "supply_air"}, "true"),
         ):
@@ -108,6 +108,21 @@ class ConfigTests(unittest.TestCase):
         result, _ = self.run_config(entities={"climate_temperature_source": "outside_air"})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("climate_temperature_source", result.stdout + result.stderr)
+
+    def test_temperature_smoothing(self):
+        """T1-T4 get a 5-sample moving average unless the YAML sets filters."""
+        temps = ("outside", "supply", "return", "exhaust")
+        entities = {f"{name}_air_temperature": {"name": name} for name in temps}
+        result, generated = self.run_config(entities=entities, generate=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(generated.count("SlidingWindowMovingAverageFilter(5, 1, 1)"), 4)
+
+        entities = {name: {**value, "filters": []} for name, value in entities.items()}
+        entities["supply_air_temperature"]["filters"] = [{"offset": 1.0}]
+        result, generated = self.run_config(entities=entities, generate=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("SlidingWindowMovingAverageFilter", generated)
+        self.assertIn("OffsetFilter", generated)
 
     def test_climate_absent_and_off_mode(self):
         """Absent keeps Quiet and Off stays hidden unless configured."""

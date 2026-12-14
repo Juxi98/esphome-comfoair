@@ -664,6 +664,19 @@ inline void run_control_tests()
   CHECK(std::isnan(published.current_temperature) && component.target_temperature == 21);
   decode(RES_GET_TEMPERATURES, {82, 42, 64, 84, 86, 0x02, 88, 90, 92});
   CHECK(published.current_temperature == 12);
+  {
+    // The climate shows the source sensor's filtered state, not the raw half degree.
+    sensor::Sensor *previous = component.supply_air_temperature;
+    sensor::Sensor smoothed;
+    sensor::SlidingWindowMovingAverageFilter average(2, 1, 1);
+    smoothed.add_filter(&average);
+    component.supply_air_temperature = &smoothed;
+    decode(RES_GET_TEMPERATURES, {82, 42, 62, 84, 86, 0x02, 88, 90, 92});
+    CHECK(smoothed.state == 11 && published.current_temperature == 11);
+    decode(RES_GET_TEMPERATURES, {82, 42, 63, 84, 86, 0x02, 88, 90, 92});
+    CHECK(smoothed.state == 11.25f && published.current_temperature == 11.25f);
+    component.supply_air_temperature = previous;
+  }
   component.set_comfort_temperature(NAN);
   CHECK(uart.output.empty());
 

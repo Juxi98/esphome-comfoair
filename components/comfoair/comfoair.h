@@ -1954,7 +1954,15 @@ protected:
       }
       const uint8_t source = this->climate_use_supply_air_ ? 2 : 3;
       const uint8_t presence_bit = this->climate_use_supply_air_ ? 0x02 : 0x04;
-      current_temperature = (msg_data[5] & presence_bit) ? (float)msg_data[source] / 2.0f - 20.0f : NAN;
+      // Prefer the configured sensor's filtered state (moving average by
+      // default), so the climate shows the same smoothed value as the sensor.
+      sensor::Sensor *source_sensor = this->climate_use_supply_air_ ? supply_air_temperature : return_air_temperature;
+      if (!(msg_data[5] & presence_bit))
+        current_temperature = NAN;
+      else if (source_sensor != nullptr && source_sensor->has_state() && !std::isnan(source_sensor->state))
+        current_temperature = source_sensor->state;
+      else
+        current_temperature = (float)msg_data[source] / 2.0f - 20.0f;
       publish_state();
       if (comfort_temperature_number_ != nullptr)
         comfort_temperature_number_->publish_state(target_temperature);

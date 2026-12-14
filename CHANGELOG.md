@@ -7,8 +7,11 @@ component changes; ESPHome itself has a separate version.
 
 ### Added
 
-- Optional `climate_temperature_source` to display supply-air temperature (T2)
-  on the climate entity. Return-air temperature (T3) remains the default (#108).
+- Optional `climate_temperature_source` to choose supply-air (T2) or return-air
+  temperature (T3) for the climate entity (#108). Supply air is the default.
+- T1 to T4 temperature sensors average their last five readings by default
+  (0.1 °C steps instead of 0.5 °C flicker); `filters:` in the YAML replaces it.
+  The climate's current temperature follows the smoothed sensor value.
 - Optional `climate_absent_fan_mode` to show Absent as a named custom fan mode
   instead of Quiet, and `climate_off_mode` for a climate mode Off that sets both
   absent percentages to 0 % and restores them when the fans should run again.

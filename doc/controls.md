@@ -6,14 +6,24 @@ next available two-second poll slot. Rejected, expired, or ignored commands do
 not change the displayed device state. Filter/error resets are not retried
 automatically.
 
-Set `climate_temperature_source: supply_air` under `comfoair` to display the
-supply-air temperature (T2, air entering the house) as the climate entity's
-current temperature. The default, `return_air`, displays return-air temperature
-(T3, air extracted from the house), a closer estimate of indoor temperature.
-Neither option requires the corresponding standalone sensor. If the unit marks
+The climate entity's current temperature is the supply-air temperature (T2, air
+entering the house) by default. Set `climate_temperature_source: return_air`
+under `comfoair` to display return-air temperature (T3, air extracted from the
+house) instead. Neither option requires the corresponding standalone sensor.
+When that sensor is configured, the climate shows its filtered value, so both
+show the same smoothed temperature; without it, the raw reading. If the unit marks
 the selected reading as absent, the current temperature is unknown; it does not
 fall back to the other reading. The target remains the unit's comfort setpoint
 for bypass and heat recovery, not a supply-air heating setpoint.
+
+The unit reports temperatures in 0.5 °C steps. The T1 to T4 sensors
+(`outside_air_temperature`, `supply_air_temperature`, `return_air_temperature`,
+`exhaust_air_temperature`) therefore average their last five readings by
+default (`sliding_window_moving_average`, window 5, sent on every reading):
+values move in 0.1 °C steps instead of flickering between two half degrees.
+With the usual 60 s `update_interval` that is a five-minute average. Any
+`filters:` entry on such a sensor replaces this default; `filters: []` turns
+smoothing off.
 
 Climate fan **Quiet** means the unit's **Absent** ventilation level. Fans may
 continue running at the configured absent percentages, so the climate mode stays

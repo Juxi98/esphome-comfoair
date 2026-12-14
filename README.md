@@ -268,9 +268,8 @@ The sensor defined here is a full list of sensors - if you remove a sensor from 
 
 The climate entity displays supply-air temperature (T2) by default. Set
 `climate_temperature_source: return_air` under `comfoair` to display return-air
-temperature (T3) instead. The T1 to T4 sensors are polled every 10 s and average
-about five minutes of readings by default, because the unit reports only 0.5 °C
-steps. See
+temperature (T3) instead. The T1 to T4 sensors average their last five readings
+by default, because the unit reports only 0.5 °C steps. See
 [controls](doc/controls.md) for details.
 
 The climate fan mode **Quiet** selects **Absent**. Fans can still run at their

@@ -110,12 +110,12 @@ class ConfigTests(unittest.TestCase):
         self.assertIn("climate_temperature_source", result.stdout + result.stderr)
 
     def test_temperature_smoothing(self):
-        """T1-T4 get a 30-sample moving average unless the YAML sets filters."""
+        """T1-T4 get a 5-sample moving average unless the YAML sets filters."""
         temps = ("outside", "supply", "return", "exhaust")
         entities = {f"{name}_air_temperature": {"name": name} for name in temps}
         result, generated = self.run_config(entities=entities, generate=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(generated.count("SlidingWindowMovingAverageFilter(30, 1, 1)"), 4)
+        self.assertEqual(generated.count("SlidingWindowMovingAverageFilter(5, 1, 1)"), 4)
 
         entities = {name: {**value, "filters": []} for name, value in entities.items()}
         entities["supply_air_temperature"]["filters"] = [{"offset": 1.0}]

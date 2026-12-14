@@ -79,7 +79,6 @@ public:
   using ComfoAirComponent::queued_command_count_;
   using ComfoAirComponent::queued_commands_;
   using ComfoAirComponent::send_control_command_;
-  using ComfoAirComponent::temperatures_polled_at_;
   using ComfoAirComponent::update_counter_;
   using ComfoAirComponent::write_command_;
   // Most tests send commands back to back; the pause is tested on its own.
@@ -1217,32 +1216,6 @@ inline void run_extension_tests()
     component.level_polled_at_ = esphome::millis() - 1100;
     component.update();
     CHECK(uart.output != readback);
-  }
-
-  {
-    // Temperatures are polled every 10 s between the cycle's slots, once
-    // slot 4 has polled them; the cycle keeps its place meanwhile.
-    TestUART uart;
-    TestComfoAir component;
-    component.set_uart_parent(&uart);
-    component.setup();
-    const auto temperatures = expected_frame(CMD_GET_TEMPERATURES, {});
-    component.update_counter_ = 0;
-    component.update();
-    CHECK(component.temperatures_polled_at_ == 0 && component.update_counter_ == 1);
-    component.update_counter_ = 4;
-    uart.output.clear();
-    component.update();
-    CHECK(uart.output == temperatures && component.update_counter_ == 5);
-    CHECK(component.temperatures_polled_at_ != 0);
-    uart.output.clear();
-    component.update(); // Too early: the cycle continues.
-    CHECK(uart.output != temperatures && component.update_counter_ == 6);
-    component.temperatures_polled_at_ = esphome::millis() - 10000;
-    uart.output.clear();
-    component.update();
-    CHECK(uart.output == temperatures && component.update_counter_ == 6);
-    CHECK(esphome::millis() - component.temperatures_polled_at_ < 1000);
   }
 
   {

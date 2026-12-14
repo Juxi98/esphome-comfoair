@@ -16,15 +16,14 @@ the selected reading as absent, the current temperature is unknown; it does not
 fall back to the other reading. The target remains the unit's comfort setpoint
 for bypass and heat recovery, not a supply-air heating setpoint.
 
-The unit reports temperatures in 0.5 °C steps. The component polls the
-temperatures every 10 s, between the slots of its poll cycle, and the T1 to T4
-sensors (`outside_air_temperature`, `supply_air_temperature`,
-`return_air_temperature`, `exhaust_air_temperature`) average their last 30
-readings by default (`sliding_window_moving_average`, window 30, sent on every
-reading), about five minutes: values move in small steps instead of flickering
-between two half degrees. A steady reading stays a half degree, as the unit
-reports nothing finer. Any `filters:` entry on such a sensor replaces this
-default; `filters: []` turns smoothing off.
+The unit reports temperatures in 0.5 °C steps. The T1 to T4 sensors
+(`outside_air_temperature`, `supply_air_temperature`, `return_air_temperature`,
+`exhaust_air_temperature`) therefore average their last five readings by
+default (`sliding_window_moving_average`, window 5, sent on every reading):
+values move in 0.1 °C steps instead of flickering between two half degrees.
+With the usual 60 s `update_interval` that is a five-minute average. Any
+`filters:` entry on such a sensor replaces this default; `filters: []` turns
+smoothing off.
 
 Climate fan **Quiet** means the unit's **Absent** ventilation level. Fans may
 continue running at the configured absent percentages, so the climate mode stays

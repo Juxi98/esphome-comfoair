@@ -408,12 +408,11 @@ def _measurement_schema(*, device_class=DEVICE_CLASS_EMPTY, accuracy_decimals=0,
     )
 
 
-# The unit reports temperatures in 0.5 °C steps. The component polls them every
-# 10 s (TEMPERATURE_POLL_MS); a 30-sample moving average over about 5 minutes
-# gives finer steps and stops 22.0/22.5 flicker. A filters: entry in the YAML
-# replaces this default; filters: [] turns it off.
+# The unit reports temperatures in 0.5 °C steps; a 5-sample moving average
+# (one sample per poll) gives 0.1 °C steps and stops 22.0/22.5 flicker.
+# A filters: entry in the YAML replaces this default; filters: [] turns it off.
 DEFAULT_TEMPERATURE_FILTERS = [
-    {"sliding_window_moving_average": {"window_size": 30, "send_every": 1}}
+    {"sliding_window_moving_average": {"window_size": 5, "send_every": 1}}
 ]
 
 

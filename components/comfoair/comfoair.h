@@ -452,16 +452,6 @@ public:
         this->refresh_temperatures_ = false;
       return;
     }
-    // Temperatures come every TEMPERATURE_POLL_MS between the cycle's slots:
-    // the unit reports 0.5 degree steps, and more samples make the sensors'
-    // moving average finer. The first poll comes from the cycle's slot 4.
-    if (this->temperatures_polled_at_ != 0 &&
-        (millis() - this->temperatures_polled_at_) >= TEMPERATURE_POLL_MS)
-    {
-      if (write_command_(CMD_GET_TEMPERATURES, nullptr, 0))
-        this->temperatures_polled_at_ = millis() | 1;
-      return;
-    }
     if (this->refresh_time_delay_)
     {
       if (write_command_(CMD_GET_TIME_DELAY, nullptr, 0))
@@ -2604,8 +2594,7 @@ protected:
   void get_temperatures_()
   {
     ESP_LOGD(TAG, "getting temperatures");
-    if (write_command_(CMD_GET_TEMPERATURES, nullptr, 0))
-      this->temperatures_polled_at_ = millis() | 1; // 0 means not polled yet
+    write_command_(CMD_GET_TEMPERATURES, nullptr, 0);
   }
 
   void get_operation_hours_()
@@ -2657,7 +2646,6 @@ protected:
   // Readbacks of the level after a write that got no reply.
   static const uint8_t LEVEL_REPOLLS = 3;
   static const uint32_t LEVEL_REPOLL_MS = 1000;
-  static const uint32_t TEMPERATURE_POLL_MS = 10000;
   static const uint32_t LEVEL_CONFIRM_TIMEOUT_MS = 15000;
 
   struct QueuedCommand
@@ -3063,7 +3051,6 @@ protected:
   int8_t update_counter_{-10};
   bool refresh_level_{false};
   bool refresh_temperatures_{false};
-  uint32_t temperatures_polled_at_{0};
   bool refresh_status_{false};
   bool refresh_time_delay_{false};
   bool refresh_analog_{false};

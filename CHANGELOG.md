@@ -45,6 +45,10 @@ component changes; ESPHome itself has a separate version.
   15..97, low 16..98, medium 17..99, high 18..100 (previously 15..95 for all).
   Each level must stay above the level below it. Default UI limits follow.
   Rejected changes now return the number to the device value.
+- Discarded replies (wrong length or checksum) are logged at debug level
+  instead of as warnings. On a line shared with the ComfoSense panel, a stray
+  0x00 byte now and then spoils a reply; the next poll brings the value again,
+  so the warnings only filled the Home Assistant log.
 
 ### Fixed
 

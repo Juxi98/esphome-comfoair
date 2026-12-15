@@ -1423,7 +1423,7 @@ protected:
       {
         char hex[MAX_MESSAGE_SIZE * 3 + 1];
         hex_frame_(hex, raw, raw_length);
-        ESP_LOGW(TAG, "RX length mismatch for command 0x%02X: expected %u data bytes, frame %s", rxBuffer[1],
+        ESP_LOGD(TAG, "RX length mismatch for command 0x%02X: expected %u data bytes, frame %s", rxBuffer[1],
                  rxBuffer[2], hex);
         return_val = RX_STATUS_RECEIVED_INVALID_MESSAGE;
         *index_u8 = 0U;
@@ -2986,7 +2986,7 @@ protected:
       case RX_STATUS_RECEIVED_INVALID_MESSAGE:
         if (!from_display)
         {
-          ESP_LOGW(TAG, "RX: Invalid message (checksum, length or payload limit; from CA350).");
+          ESP_LOGD(TAG, "RX: Invalid message (checksum, length or payload limit; from CA350).");
           this->release_bus_();
           this->flush_pending_proxy_command_();
         }

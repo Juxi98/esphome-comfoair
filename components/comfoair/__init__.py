@@ -408,16 +408,16 @@ def _measurement_schema(*, device_class=DEVICE_CLASS_EMPTY, accuracy_decimals=0,
     )
 
 
-# The unit reports temperatures in 0.5 °C steps; a 5-sample moving average
-# (one sample per poll) gives 0.1 °C steps and stops 22.0/22.5 flicker.
+# The unit reports temperatures in 0.5 °C steps. Readings arrive every few
+# seconds when a panel shares the line (the ESP decodes the panel's replies too),
+# so a time-based mean is used: the average of all readings of one minute,
+# sent once a minute. It gives 0.1 °C steps and stops 22.0/22.5 flicker.
 # A filters: entry in the YAML replaces this default; filters: [] turns it off.
-DEFAULT_TEMPERATURE_FILTERS = [
-    {"sliding_window_moving_average": {"window_size": 5, "send_every": 1}}
-]
+DEFAULT_TEMPERATURE_FILTERS = [{"throttle_average": "60s"}]
 
 
 def _smoothed_temperature_schema():
-    """T1-T4: temperature schema with a moving average unless filters are given."""
+    """T1-T4: temperature schema with a one-minute mean unless filters are given."""
 
     def default_filters(value):
         if isinstance(value, dict) and CONF_FILTERS not in value:

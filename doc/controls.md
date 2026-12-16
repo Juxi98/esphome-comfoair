@@ -18,10 +18,13 @@ for bypass and heat recovery, not a supply-air heating setpoint.
 
 The unit reports temperatures in 0.5 °C steps. The T1 to T4 sensors
 (`outside_air_temperature`, `supply_air_temperature`, `return_air_temperature`,
-`exhaust_air_temperature`) therefore average their last five readings by
-default (`sliding_window_moving_average`, window 5, sent on every reading):
-values move in 0.1 °C steps instead of flickering between two half degrees.
-With the usual 60 s `update_interval` that is a five-minute average. Any
+`exhaust_air_temperature`) therefore send the mean of all readings of one
+minute, once a minute, by default (`throttle_average: 60s`): values move in
+0.1 °C steps instead of flickering between two half degrees. The mean is by
+time, not by count, because readings come every few seconds when a ComfoSense
+panel shares the line (the ESP decodes the panel's replies too) and every
+update cycle without one. Until the first minute has passed, the climate shows
+the raw reading. Any
 `filters:` entry on such a sensor replaces this default; `filters: []` turns
 smoothing off.
 
